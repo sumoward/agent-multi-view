@@ -1,0 +1,102 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://sumoward.github.io/agent-multi-view/schema/v1.json",
+  "title": "Agent Multi-View Configuration",
+  "description": "Live-reloaded configuration for the Agent Multi-View JetBrains plugin. Edit this file (manually or via an AI agent) to resize quadrants proportionally, adjust global or per-pane font sizes, tune approval prompt detection regexes, isolate panes into Git worktrees, switch between GitHub Copilot, Claude, Pi Agent, or Pi Swarm/Herdr, zoom a quadrant, or dock/detach the tool window. Changes apply live without restarting running agents.",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "integer", "const": 1 },
+    "window": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["docked", "floating", "windowed"], "default": "docked" },
+        "anchor": { "type": "string", "enum": ["bottom", "right", "left", "top"], "default": "bottom" },
+        "zoomedPane": { "type": ["integer", "null"], "minimum": 1, "maximum": 4, "default": null }
+      },
+      "additionalProperties": false
+    },
+    "layout": {
+      "type": "object",
+      "properties": {
+        "activeCount": { "type": "integer", "minimum": 1, "maximum": 4, "default": 4 },
+        "mode": { "type": "string", "enum": ["adaptive", "fixed"], "default": "adaptive" },
+        "rowRatio": { "type": "number", "minimum": 0.15, "maximum": 0.85, "default": 0.5 },
+        "topColRatio": { "type": "number", "minimum": 0.15, "maximum": 0.85, "default": 0.5 },
+        "botColRatio": { "type": "number", "minimum": 0.15, "maximum": 0.85, "default": 0.5 },
+        "syncCrosshair": { "type": "boolean", "default": true }
+      },
+      "additionalProperties": false
+    },
+    "font": {
+      "type": "object",
+      "properties": {
+        "family": { "type": ["string", "null"], "default": null },
+        "globalSize": { "type": "integer", "minimum": 8, "maximum": 24, "default": 12 },
+        "minSize": { "type": "integer", "minimum": 6, "maximum": 14, "default": 8 },
+        "maxSize": { "type": "integer", "minimum": 16, "maximum": 36, "default": 24 }
+      },
+      "additionalProperties": false
+    },
+    "attention": {
+      "type": "object",
+      "description": "Automatic approval/permission prompt detection for unfocused quadrants.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "bellTriggersAttention": { "type": "boolean", "default": true },
+        "approvePatterns": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Case-insensitive regex patterns matched against ANSI-stripped terminal output lines."
+        }
+      },
+      "additionalProperties": false
+    },
+    "worktree": {
+      "type": "object",
+      "description": "Naming rules when isolating a quadrant into its own Git worktree.",
+      "properties": {
+        "branchPrefix": { "type": "string", "default": "agent" },
+        "siblingDirPattern": { "type": "string", "default": "{repo}-q{id}-{slug}" }
+      },
+      "additionalProperties": false
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "provider": { "type": "string", "default": "copilot" },
+        "providers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["label", "command"],
+            "properties": {
+              "label": { "type": "string" },
+              "command": { "type": "string" },
+              "args": { "type": "array", "items": { "type": "string" }, "default": [] }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "panes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1, "maximum": 4 },
+          "label": { "type": "string" },
+          "provider": { "type": "string", "default": "copilot", "description": "Provider key: 'copilot' (default), 'claude', 'pi', 'herdr', or custom." },
+          "cwd": { "type": "string", "default": "." },
+          "fontDelta": { "type": "integer", "minimum": -6, "maximum": 10, "default": 0 },
+          "autoStart": { "type": "boolean", "default": false }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

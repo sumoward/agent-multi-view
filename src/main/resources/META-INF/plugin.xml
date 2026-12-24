@@ -1,0 +1,96 @@
+<idea-plugin>
+  <id>ie.sumoward.agentmultiview</id>
+  <name>Agent Multi-View</name>
+  <vendor email="brian.g.ward@gmail.com" url="https://sumoward.github.io/">Brian Ward</vendor>
+  <description><![CDATA[
+    Herdr / tmux-style 1-to-4 quadrant multi-agent view inside a dockable, detachable
+    JetBrains Tool Window. Built by agents, run by agents, configured by agents.
+    <ul>
+      <li>Run 1 to 4 simultaneous agent ideas side by side — defaults to GitHub Copilot, with Claude built in.</li>
+      <li>Proportional split resizing that preserves relative quadrant positions across window resizes and detached monitors.</li>
+      <li>Live global and per-quadrant font sizing without restarting running agents.</li>
+      <li>Agent-native JSON configuration (<code>.idea/agent-multi-view.json</code>) with bundled JSON Schema and live hot-reload.</li>
+    </ul>
+  ]]></description>
+
+  <depends>com.intellij.modules.platform</depends>
+  <depends>org.jetbrains.plugins.terminal</depends>
+
+  <extensions defaultExtensionNs="com.intellij">
+    <toolWindow id="Agent Multi-View"
+                anchor="bottom"
+                canCloseContents="false"
+                icon="/icons/toolWindow.svg"
+                factoryClass="ie.sumoward.agentmultiview.ui.AgentMultiViewToolWindowFactory"/>
+
+    <projectService serviceImplementation="ie.sumoward.agentmultiview.config.AgentMultiViewConfigService"/>
+
+    <projectConfigurable parentId="tools"
+                         instance="ie.sumoward.agentmultiview.settings.AgentMultiViewConfigurable"
+                         id="ie.sumoward.agentmultiview.settings"
+                         displayName="Agent Multi-View"/>
+  </extensions>
+
+  <actions>
+    <group id="ie.sumoward.agentmultiview.Actions" text="Agent Multi-View" popup="true">
+      <action id="ie.sumoward.agentmultiview.FocusQ1"
+              class="ie.sumoward.agentmultiview.actions.FocusQuadrant1Action"
+              text="Focus Quadrant 1"
+              description="Focus Agent Multi-View quadrant 1">
+        <keyboard-shortcut keymap="$default" first-keystroke="alt 1"/>
+      </action>
+      <action id="ie.sumoward.agentmultiview.FocusQ2"
+              class="ie.sumoward.agentmultiview.actions.FocusQuadrant2Action"
+              text="Focus Quadrant 2"
+              description="Focus Agent Multi-View quadrant 2">
+        <keyboard-shortcut keymap="$default" first-keystroke="alt 2"/>
+      </action>
+      <action id="ie.sumoward.agentmultiview.FocusQ3"
+              class="ie.sumoward.agentmultiview.actions.FocusQuadrant3Action"
+              text="Focus Quadrant 3"
+              description="Focus Agent Multi-View quadrant 3">
+        <keyboard-shortcut keymap="$default" first-keystroke="alt 3"/>
+      </action>
+      <action id="ie.sumoward.agentmultiview.FocusQ4"
+              class="ie.sumoward.agentmultiview.actions.FocusQuadrant4Action"
+              text="Focus Quadrant 4"
+              description="Focus Agent Multi-View quadrant 4">
+        <keyboard-shortcut keymap="$default" first-keystroke="alt 4"/>
+      </action>
+      <action id="ie.sumoward.agentmultiview.ToggleZoom"
+              class="ie.sumoward.agentmultiview.actions.ToggleZoomQuadrantAction"
+              text="Zoom / Restore Focused Quadrant"
+              description="Toggle full-pane zoom on the focused Agent Multi-View quadrant">
+        <keyboard-shortcut keymap="$default" first-keystroke="alt Z"/>
+      </action>
+      <action id="ie.sumoward.agentmultiview.JumpToNextWaiting"
+              class="ie.sumoward.agentmultiview.actions.JumpToNextWaitingAction"
+              text="Jump to Next Waiting Quadrant"
+              description="Focus the next quadrant awaiting approval or user input">
+        <keyboard-shortcut keymap="$default" first-keystroke="alt N"/>
+      </action>
+      <action id="ie.sumoward.agentmultiview.QuickApprove"
+              class="ie.sumoward.agentmultiview.actions.QuickApproveAction"
+              text="Quick Approve Waiting Quadrant (y)"
+              description="Send 'y' approval to the focused or next waiting quadrant">
+        <keyboard-shortcut keymap="$default" first-keystroke="alt Y"/>
+      </action>
+      <action id="ie.sumoward.agentmultiview.IncreaseFont"
+              class="ie.sumoward.agentmultiview.actions.IncreaseFontSizeAction"
+              text="Increase Agent Multi-View Font Size"
+              description="Increase global font size across all Agent Multi-View quadrants"/>
+      <action id="ie.sumoward.agentmultiview.DecreaseFont"
+              class="ie.sumoward.agentmultiview.actions.DecreaseFontSizeAction"
+              text="Decrease Agent Multi-View Font Size"
+              description="Decrease global font size across all Agent Multi-View quadrants"/>
+      <action id="ie.sumoward.agentmultiview.ResetProportions"
+              class="ie.sumoward.agentmultiview.actions.ResetProportionsAction"
+              text="Reset Quadrant Proportions (50/50)"
+              description="Reset relative horizontal and vertical split ratios to 50/50"/>
+      <action id="ie.sumoward.agentmultiview.OpenConfigJson"
+              class="ie.sumoward.agentmultiview.actions.OpenAgentConfigAction"
+              text="Open agent-multi-view.json"
+              description="Open the live-reloaded JSON configuration file"/>
+    </group>
+  </actions>
+</idea-plugin>
