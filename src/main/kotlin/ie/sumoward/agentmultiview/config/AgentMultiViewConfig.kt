@@ -355,7 +355,7 @@ data class AgentMultiViewConfig(
 
         internal fun sanitizeSiblingPattern(raw: String): String {
             var cleaned = raw.trim().replace("\\", "-").replace("/", "-")
-            cleaned = cleaned.replace(Regex("\.\.+"), "-").trim('-', '.', ' ')
+            cleaned = cleaned.replace(Regex("\\.\\.+"), "-").trim('-', '.', ' ')
             if (cleaned.isBlank() || cleaned.startsWith("-")) cleaned = "{repo}-q{id}-{slug}"
             return cleaned.take(96)
         }
