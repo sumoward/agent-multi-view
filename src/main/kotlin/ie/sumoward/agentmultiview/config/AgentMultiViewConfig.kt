@@ -4,6 +4,8 @@ import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonSyntaxException
 import com.google.gson.annotations.SerializedName
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 data class WindowConfig(
     val mode: String = MODE_DOCKED,
@@ -53,9 +55,10 @@ data class AttentionConfig(
     val bellTriggersAttention: Boolean = true,
     val approvePatterns: List<String> = defaultApprovePatterns()
 ) {
-    fun compiledPatterns(): List<Regex> = approvePatterns.mapNotNull { raw ->
-        if (raw.isBlank()) null
-        else runCatching { Regex(raw, RegexOption.IGNORE_CASE) }.getOrNull()
+    fun compiledPatterns(): List<Regex> = PATTERN_CACHE.getOrPut(approvePatterns) {
+        approvePatterns.filter { isSafePattern(it) }.mapNotNull { raw ->
+            runCatching { Regex(raw, RegexOption.IGNORE_CASE) }.getOrNull()
+        }
     }
 
     fun matchesApprovalPrompt(rawLine: String): Boolean {
@@ -67,16 +70,30 @@ data class AttentionConfig(
 
     companion object {
         private val ANSI_ESCAPE = Regex("\u001B\\[[;\\d]*[ -/]*[@-~]")
+        private val PATTERN_CACHE = ConcurrentHashMap<List<String>, List<Regex>>()
+        const val MAX_PATTERNS = 20
+        const val MAX_PATTERN_LENGTH = 120
+
+        /** Reject patterns prone to catastrophic backtracking / ReDoS. */
+        fun isSafePattern(raw: String): Boolean {
+            if (raw.isBlank() || raw.length > MAX_PATTERN_LENGTH) return false
+            if (raw.any { it.code < 32 }) return false
+            val dangerous = listOf(
+                Regex("""\([^)]*[+*][^)]*\)\s*[+*]"""), // nested quantifier (a+)+
+                Regex("""\(\.\*\)\s*[+*]"""), Regex("""\(\.\+\)\s*[+*]"""),
+                Regex("""\\[1-9]"""), // backreference
+                Regex("""\(\?<?[=!]""") // lookaround
+            )
+            return dangerous.none { it.containsMatchIn(raw) }
+        }
 
         fun defaultApprovePatterns(): List<String> = listOf(
             "\\[y/N\\]",
             "\\[Y/n\\]",
-            "Allow\\?",
-            "Approve\\b",
-            "Continue\\?",
-            "Do you want to proceed",
-            "Proceed\\?",
-            "Press Enter"
+            "Allow\\?\\s*(\\(|$)",
+            "Do you want to proceed\\?",
+            "Proceed\\?\\s*\\[y/N\\]",
+            "Approve\\?\\s*\\[y/N\\]"
         )
     }
 }
@@ -91,12 +108,21 @@ data class ProviderSpec(
     val command: String = "copilot",
     val args: List<String> = emptyList()
 ) {
-    fun commandLine(): String {
+    fun commandLine(windows: Boolean = System.getProperty("os.name").orEmpty().lowercase().contains("win")): String {
         val parts = buildList {
-            if (command.isNotBlank()) add(command.trim())
-            addAll(args.filter { it.isNotBlank() })
+            if (command.isNotBlank()) add(shellQuote(command.trim(), windows))
+            addAll(args.filter { it.isNotBlank() }.map { shellQuote(it, windows) })
         }
         return parts.joinToString(" ")
+    }
+
+    companion object {
+        private val SAFE = Regex("^[A-Za-z0-9_@%+=:,./-]+$")
+        fun shellQuote(raw: String, windows: Boolean = false): String {
+            if (raw.isNotEmpty() && SAFE.matches(raw)) return raw
+            return if (windows) "'" + raw.replace("'", "''") + "'"
+            else "'" + raw.replace("'", "'\\''") + "'"
+        }
     }
 }
 
@@ -125,7 +151,8 @@ data class PaneConfig(
     val provider: String = DefaultsConfig.PROVIDER_COPILOT,
     val cwd: String = ".",
     val fontDelta: Int = 0,
-    val autoStart: Boolean = false
+    val autoStart: Boolean = false,
+    val statusFile: String? = null
 )
 
 data class AgentMultiViewConfig(
@@ -143,8 +170,15 @@ data class AgentMultiViewConfig(
     fun normalized(): AgentMultiViewConfig {
         val baseProviders = DefaultsConfig.defaultProviders().toMutableMap()
         defaults.providers.forEach { (k, v) ->
-            if (k.isNotBlank() && v.command.isNotBlank()) {
-                baseProviders[k] = v
+            val key = k.trim().lowercase()
+            if (key.matches(Regex("[a-z0-9][a-z0-9_-]{0,31}")) && v.command.isNotBlank() &&
+                v.command.none { it.code < 32 } && v.args.size <= 32 && v.args.all { it.length <= 512 }
+            ) {
+                baseProviders[key] = ProviderSpec(
+                    label = v.label.cleanLabel().ifBlank { key },
+                    command = v.command.trim().take(256),
+                    args = v.args.map { it.take(512) }
+                )
             }
         }
         val defaultProvider = if (baseProviders.containsKey(defaults.provider)) {
@@ -175,7 +209,8 @@ data class AgentMultiViewConfig(
         val windowAnchor = if (window.anchor in WindowConfig.VALID_ANCHORS) window.anchor else WindowConfig.ANCHOR_BOTTOM
         val zoomed = window.zoomedPane?.takeIf { it in 1..activeCount }
 
-        val cleanPatterns = attention.approvePatterns.filter { it.isNotBlank() }
+        val cleanPatterns = attention.approvePatterns.filter { AttentionConfig.isSafePattern(it) }
+            .distinct().take(AttentionConfig.MAX_PATTERNS)
             .ifEmpty { AttentionConfig.defaultApprovePatterns() }
         val normalizedAttention = AttentionConfig(
             enabled = attention.enabled,
@@ -184,8 +219,8 @@ data class AgentMultiViewConfig(
         )
 
         val normalizedWorktree = WorktreeConfig(
-            branchPrefix = worktree.branchPrefix.trim().ifBlank { "agent" },
-            siblingDirPattern = worktree.siblingDirPattern.trim().ifBlank { "{repo}-q{id}-{slug}" }
+            branchPrefix = sanitizeBranchPrefix(worktree.branchPrefix),
+            siblingDirPattern = sanitizeSiblingPattern(worktree.siblingDirPattern)
         )
 
         val byId = panes.associateBy { it.id }
@@ -194,11 +229,12 @@ data class AgentMultiViewConfig(
             val provider = existing?.provider?.takeIf { baseProviders.containsKey(it) } ?: defaultProvider
             PaneConfig(
                 id = id,
-                label = existing?.label?.takeIf { it.isNotBlank() } ?: "idea-$id",
+                label = existing?.label?.cleanLabel()?.takeIf { it.isNotBlank() } ?: "idea-$id",
                 provider = provider,
-                cwd = existing?.cwd?.takeIf { it.isNotBlank() } ?: ".",
+                cwd = existing?.cwd?.takeIf { it.isNotBlank() && it.none { c -> c.code < 32 } }?.take(1024) ?: ".",
                 fontDelta = (existing?.fontDelta ?: 0).coerceIn(-6, 10),
-                autoStart = existing?.autoStart ?: false
+                autoStart = existing?.autoStart ?: false,
+                statusFile = existing?.statusFile?.takeIf { it.isNotBlank() && it.none { c -> c.code < 32 } }?.take(1024)
             )
         }
 
@@ -226,6 +262,24 @@ data class AgentMultiViewConfig(
             panes = normalizedPanes
         )
     }
+
+    /** Fingerprint of everything repo-supplied config could execute. Trust is bound to this. */
+    fun executionFingerprint(): String {
+        val material = buildString {
+            panes.filter { it.autoStart }.sortedBy { it.id }.forEach { pane ->
+                val spec = providerFor(pane.id)
+                append(pane.id).append('|').append(pane.provider).append('|')
+                    .append(spec.command).append('|').append(spec.args.joinToString("\u0000"))
+                    .append('|').append(pane.cwd).append('\n')
+            }
+        }
+        if (material.isEmpty()) return ""
+        return MessageDigest.getInstance("SHA-256").digest(material.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    fun autoStartCommands(): List<String> = panes.filter { it.autoStart }.sortedBy { it.id }
+        .map { "Q${it.id} (${it.label}): ${providerFor(it.id).commandLine()}  [cwd=${it.cwd}]" }
 
     fun effectiveFontSize(paneId: Int): Int {
         val pane = panes.find { it.id == paneId } ?: return font.globalSize
@@ -291,7 +345,24 @@ data class AgentMultiViewConfig(
             }
         }
 
+        internal fun sanitizeBranchPrefix(raw: String): String {
+            if (raw.trim().startsWith("-")) return "agent"
+            val cleaned = raw.lowercase().split('/').map { seg ->
+                seg.replace(Regex("[^a-z0-9._-]+"), "-").trim('-', '.', '_')
+            }.filter { it.isNotBlank() && it != ".." }.joinToString("/").take(48).trim('/')
+            return cleaned.ifBlank { "agent" }
+        }
+
+        internal fun sanitizeSiblingPattern(raw: String): String {
+            var cleaned = raw.trim().replace("\\", "-").replace("/", "-")
+            cleaned = cleaned.replace(Regex("\.\.+"), "-").trim('-', '.', ' ')
+            if (cleaned.isBlank() || cleaned.startsWith("-")) cleaned = "{repo}-q{id}-{slug}"
+            return cleaned.take(96)
+        }
+
         private fun roundRatio(value: Double): Double =
             Math.round(value * 1000.0) / 1000.0
     }
 }
+
+internal fun String.cleanLabel(): String = filter { it.code >= 32 }.trim().take(64)

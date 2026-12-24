@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "ie.sumoward"
-version = "0.2.0"
+version = "0.3.0"
 
 repositories {
     mavenCentral()
@@ -31,7 +31,7 @@ intellijPlatform {
             untilBuild = provider { null }
         }
         changeNotes = """
-            <h3>0.2.0</h3>
+            <h3>0.3.0</h3><ul><li>Trust gate for repo-supplied auto-start commands.</li><li>Shell quoting, worktree and regex hardening.</li><li>Pi status-file contract with cost/tokens.</li></ul><h3>0.2.0</h3>
             <ul>
               <li>Automatic approval/permission prompt detection (configurable regexes + terminal bell) with inline Quick Approve (y) / Deny (n) bar and Alt+N jump to next waiting quadrant.</li>
               <li>Per-quadrant Git branch badge, 1-click isolated Git worktree creation, and native IDE Diff Glance.</li>

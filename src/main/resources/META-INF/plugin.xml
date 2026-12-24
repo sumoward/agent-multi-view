@@ -3,13 +3,15 @@
   <name>Agent Multi-View</name>
   <vendor email="brian.g.ward@gmail.com" url="https://sumoward.github.io/">Brian Ward</vendor>
   <description><![CDATA[
-    Herdr / tmux-style 1-to-4 quadrant multi-agent view inside a dockable, detachable
-    JetBrains Tool Window. Built by agents, run by agents, configured by agents.
+    Four live agent terminals in one glanceable JetBrains tool window.
+    Built by agents, run by agents, configured by agents.
     <ul>
-      <li>Run 1 to 4 simultaneous agent ideas side by side — defaults to GitHub Copilot, with Claude built in.</li>
-      <li>Proportional split resizing that preserves relative quadrant positions across window resizes and detached monitors.</li>
-      <li>Live global and per-quadrant font sizing without restarting running agents.</li>
-      <li>Agent-native JSON configuration (<code>.idea/agent-multi-view.json</code>) with bundled JSON Schema and live hot-reload.</li>
+      <li>1-4 quadrants, proportional splits, zoom, detach to a second monitor.</li>
+      <li>Approval triage: amber quadrant, Quick Approve/Deny, Alt+N next waiting, Alt+Y approve.</li>
+      <li>Copilot default, Claude, Pi Agent, Pi Swarm/Herdr and custom providers.</li>
+      <li>Per-quadrant branch badge, Git worktree isolation and diff glance.</li>
+      <li>Agent-native JSON config with schema and hot-reload; Pi status-file contract with cost/tokens.</li>
+      <li>Security: repo-supplied auto-start requires explicit per-project trust bound to the exact commands.</li>
     </ul>
   ]]></description>
 
