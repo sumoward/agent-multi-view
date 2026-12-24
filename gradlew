@@ -117,6 +117,57 @@ esac
 
 CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
 
+# Bootstrap fallback: the wrapper JAR is a binary and is not vendored in this
+# repository, so a fresh clone has no gradle-wrapper.jar. Download the pinned
+# Gradle distribution from services.gradle.org, verify its SHA-256 against the
+# checksum published by Gradle, and run it directly. If a genuine wrapper JAR
+# is present, the standard wrapper path below is used unchanged.
+if [ ! -f "$CLASSPATH" ]; then
+    GRADLE_VERSION=8.11.1
+    GRADLE_DIST_SHA256=f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6
+    DIST_HOME=${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper/dists/gradle-$GRADLE_VERSION-bin/manual
+    GRADLE_BIN=$DIST_HOME/gradle-$GRADLE_VERSION/bin/gradle
+    if [ ! -x "$GRADLE_BIN" ]; then
+        mkdir -p "$DIST_HOME" || exit 1
+        DIST_ZIP=$DIST_HOME/gradle-$GRADLE_VERSION-bin.zip
+        DIST_URL=https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip
+        echo "Downloading Gradle $GRADLE_VERSION from $DIST_URL" >&2
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL -o "$DIST_ZIP" "$DIST_URL" || exit 1
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q -O "$DIST_ZIP" "$DIST_URL" || exit 1
+        else
+            echo "ERROR: curl or wget is required to download Gradle." >&2
+            exit 1
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then
+            ACTUAL_SHA256=$(sha256sum "$DIST_ZIP" | cut -d' ' -f1)
+        elif command -v shasum >/dev/null 2>&1; then
+            ACTUAL_SHA256=$(shasum -a 256 "$DIST_ZIP" | cut -d' ' -f1)
+        else
+            echo "ERROR: sha256sum or shasum is required to verify Gradle." >&2
+            exit 1
+        fi
+        if [ "$ACTUAL_SHA256" != "$GRADLE_DIST_SHA256" ]; then
+            echo "ERROR: Gradle distribution checksum mismatch." >&2
+            echo "Expected: $GRADLE_DIST_SHA256" >&2
+            echo "Actual:   $ACTUAL_SHA256" >&2
+            rm -f "$DIST_ZIP"
+            exit 1
+        fi
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q -o "$DIST_ZIP" -d "$DIST_HOME" || exit 1
+        elif command -v python3 >/dev/null 2>&1; then
+            python3 -m zipfile -e "$DIST_ZIP" "$DIST_HOME" || exit 1
+        else
+            echo "ERROR: unzip or python3 is required to unpack Gradle." >&2
+            exit 1
+        fi
+        chmod +x "$GRADLE_BIN" 2>/dev/null || true
+    fi
+    exec "$GRADLE_BIN" "$@"
+fi
+
 
 # Determine the Java command to use to start the JVM.
 if [ -n "$JAVA_HOME" ] ; then
