@@ -14,7 +14,9 @@ import ie.sumoward.agentmultiview.config.AgentMultiViewConfig
 import ie.sumoward.agentmultiview.config.AttentionConfig
 import ie.sumoward.agentmultiview.config.DefaultsConfig
 import ie.sumoward.agentmultiview.config.PaneConfig
+import ie.sumoward.agentmultiview.config.PiStatus
 import ie.sumoward.agentmultiview.config.ProviderSpec
+import ie.sumoward.agentmultiview.config.TrustGate
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
 import org.jetbrains.plugins.terminal.ShellTerminalWidget
@@ -27,6 +29,7 @@ import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.nio.file.Files
 import java.nio.file.Path
 import javax.swing.BorderFactory
 import javax.swing.Icon
@@ -93,6 +96,8 @@ class QuadrantPaneComponent(
     private var lastMatchedPrompt: String = ""
     private var lastScannedTail: String = ""
     private var gitBranch: String? = null
+    private var piStatus: PiStatus? = null
+    private var autoStartBlocked: Boolean = false
 
     private var currentConfig: AgentMultiViewConfig = initialConfig
     private var currentPaneConfig: PaneConfig = initialConfig.panes.first { it.id == paneId }
@@ -242,7 +247,13 @@ class QuadrantPaneComponent(
             terminalHost.repaint()
 
             if (currentPaneConfig.autoStart) {
-                launchSelectedAgent()
+                if (TrustGate.isTrusted(project, currentConfig)) {
+                    launchSelectedAgent()
+                } else {
+                    // Never execute repo-supplied commands without explicit trust.
+                    autoStartBlocked = true
+                    markAttention("Auto-start blocked — click Launch to review & trust")
+                }
             }
         } catch (t: Throwable) {
             logger.warn("Could not start embedded terminal for Q$paneId", t)
@@ -259,6 +270,7 @@ class QuadrantPaneComponent(
     }
 
     private fun scanTerminalForApprovalPrompt() {
+        if (pollPiStatusFile()) return
         val attention: AttentionConfig = currentConfig.attention
         if (!attention.enabled) return
         val widget = terminalWidget ?: return
@@ -290,6 +302,24 @@ class QuadrantPaneComponent(
         }
     }
 
+    /** Status-file contract wins over regex scraping. Returns true if a status file exists. */
+    private fun pollPiStatusFile(): Boolean {
+        val rel = currentPaneConfig.statusFile ?: PiStatus.defaultStatusFile(paneId)
+        val base = project.basePath ?: return false
+        val path = if (Path.of(rel).isAbsolute) Path.of(rel) else Path.of(base, rel).normalize()
+        if (!Files.isRegularFile(path)) return false
+        val status = runCatching { PiStatus.parse(Files.readString(path)) }.getOrNull() ?: return false
+        val changed = status != piStatus
+        piStatus = status
+        when {
+            status.isWaiting -> markAttention(status.prompt ?: "Waiting for approval")
+            status.isFinished -> { clearAttention(); if (changed) updateFooterText() }
+            else -> if (!autoStartBlocked) clearAttention()
+        }
+        if (changed) updateFooterText()
+        return true
+    }
+
     fun sendQuickReply(reply: String) {
         try {
             terminalWidget?.ttyConnector?.write("$reply\n")
@@ -300,6 +330,9 @@ class QuadrantPaneComponent(
     }
 
     fun launchSelectedAgent() {
+        // Manual launch of an auto-start pane doubles as the trust prompt.
+        if (autoStartBlocked && !TrustGate.requestTrust(project, currentConfig)) return
+        autoStartBlocked = false
         val cmd = currentProviderSpec.commandLine()
         if (cmd.isBlank()) return
         try {
@@ -379,7 +412,7 @@ class QuadrantPaneComponent(
         if (cwdChanged) {
             activeWorkingDir = newWorkingDir
             try {
-                terminalWidget?.executeCommand("cd \"$newWorkingDir\"")
+                terminalWidget?.executeCommand("cd " + ProviderSpec.shellQuote(newWorkingDir))
             } catch (_: Throwable) {
             }
             refreshGitBranchAsync()
@@ -392,7 +425,9 @@ class QuadrantPaneComponent(
     private fun updateFooterText() {
         val branchPart = gitBranch?.let { "⎇ $it  ·  " } ?: ""
         footerLeftLabel.text = "$branchPart${currentProviderSpec.commandLine()}  ·  ${currentPaneConfig.cwd}"
-        footerRightLabel.text = "${currentFontSize}pt"
+        val statusPart = piStatus?.footerSuffix()?.takeIf { it.isNotBlank() }?.let { "$it  ·  " } ?: ""
+        footerRightLabel.text = "$statusPart${currentFontSize}pt"
+        providerBtn.toolTipText = "Provider: ${currentProviderSpec.label} — ${currentProviderSpec.commandLine()} (click to cycle)"
     }
 
     fun setFocusedState(focused: Boolean) {

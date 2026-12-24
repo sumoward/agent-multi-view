@@ -16,3 +16,7 @@ When asked to resize quadrants, change font size, switch agent providers, or doc
 ## Development
 - Run unit tests: `./gradlew test`
 - Build plugin ZIP: `./gradlew buildPlugin`
+
+- `panes[i].autoStart`: requires explicit per-project trust in the IDE; never assume it runs.
+- `panes[i].statusFile`: Pi status JSON (`waiting_approval`/`done`/`failed`, prompt, costUsd, tokens), written atomically.
+- Providers: `copilot` | `claude` | `pi` | `herdr` | custom key.

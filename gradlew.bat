@@ -72,6 +72,21 @@ goto fail
 
 set CLASSPATH=%APP_HOME%\gradle\wrapper\gradle-wrapper.jar
 
+@rem Bootstrap fallback: the wrapper JAR is a binary and is not vendored in
+@rem this repository. Download the pinned Gradle distribution, verify its
+@rem SHA-256 against the checksum published by Gradle, and run it directly.
+if not exist "%CLASSPATH%" (
+    set GRADLE_VERSION=8.11.1
+    set GRADLE_DIST_SHA256=f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6
+    if defined GRADLE_USER_HOME (set DIST_HOME=%GRADLE_USER_HOME%\wrapper\dists\gradle-8.11.1-bin\manual) else (set DIST_HOME=%USERPROFILE%\.gradle\wrapper\dists\gradle-8.11.1-bin\manual)
+    if not exist "%DIST_HOME%\gradle-8.11.1\bin\gradle.bat" (
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Force -Path $env:DIST_HOME | Out-Null; $zip=Join-Path $env:DIST_HOME 'gradle-8.11.1-bin.zip'; Invoke-WebRequest -Uri 'https://services.gradle.org/distributions/gradle-8.11.1-bin.zip' -OutFile $zip; $hash=(Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower(); if ($hash -ne $env:GRADLE_DIST_SHA256) { Remove-Item $zip; throw 'Gradle distribution checksum mismatch' }; Expand-Archive -Force -Path $zip -DestinationPath $env:DIST_HOME"
+        if %ERRORLEVEL% neq 0 goto fail
+    )
+    call "%DIST_HOME%\gradle-8.11.1\bin\gradle.bat" %*
+    goto end
+)
+
 
 @rem Execute Gradle
 "%JAVA_EXE%" %DEFAULT_JVM_OPTS% %JAVA_OPTS% %GRADLE_OPTS% "-Dorg.gradle.appname=%APP_BASE_NAME%" -classpath "%CLASSPATH%" org.gradle.wrapper.GradleWrapperMain %*

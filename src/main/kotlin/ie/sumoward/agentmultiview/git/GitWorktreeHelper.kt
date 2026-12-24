@@ -1,5 +1,6 @@
 package ie.sumoward.agentmultiview.git
 
+import ie.sumoward.agentmultiview.config.AgentMultiViewConfig
 import ie.sumoward.agentmultiview.config.WorktreeConfig
 import java.nio.file.Files
 import java.nio.file.Path
@@ -46,26 +47,39 @@ object GitWorktreeHelper {
         label: String,
         config: WorktreeConfig
     ): Result<Pair<Path, String>> {
-        val repoName = repoDir.fileName?.toString()?.ifBlank { "repo" } ?: "repo"
+        val repoName = slugify(repoDir.fileName?.toString().orEmpty()).ifBlank { "repo" }
         val slug = slugify(label).ifBlank { "idea-$paneId" }
-        val branch = "${config.branchPrefix}/q$paneId-$slug"
-        val dirName = config.siblingDirPattern
+        val prefix = AgentMultiViewConfig.sanitizeBranchPrefix(config.branchPrefix)
+        val branch = "$prefix/q$paneId-$slug"
+        if (!isValidBranchName(branch)) {
+            return Result.failure(IllegalArgumentException("Invalid branch name: $branch"))
+        }
+        val dirName = AgentMultiViewConfig.sanitizeSiblingPattern(config.siblingDirPattern)
             .replace("{repo}", repoName)
             .replace("{id}", paneId.toString())
             .replace("{slug}", slug)
+            .replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.')
+        if (dirName.isBlank() || dirName == "." || dirName == "..") {
+            return Result.failure(IllegalArgumentException("Invalid worktree directory pattern"))
+        }
         val parent = repoDir.parent ?: return Result.failure(IllegalStateException("No parent directory for $repoDir"))
         val targetPath = parent.resolve(dirName).normalize()
+        // Defence in depth: target must be a direct sibling, never traversal.
+        if (targetPath.parent != parent.normalize() || targetPath == repoDir.normalize()) {
+            return Result.failure(IllegalArgumentException("Worktree path escapes sibling directory: $targetPath"))
+        }
 
         if (Files.exists(targetPath)) {
             return Result.success(targetPath to (currentBranch(targetPath) ?: branch))
         }
 
-        val pb = ProcessBuilder("git", "-C", repoDir.toString(), "worktree", "add", "-b", branch, targetPath.toString())
+        val pb = ProcessBuilder("git", "-C", repoDir.toString(), "worktree", "add", "-b", branch, "--", targetPath.toString())
             .redirectErrorStream(true)
         return try {
             val proc = pb.start()
             val output = proc.inputStream.bufferedReader().readText().trim()
             val finished = proc.waitFor(15, TimeUnit.SECONDS)
+            if (!finished) proc.destroyForcibly()
             if (finished && proc.exitValue() == 0) {
                 Result.success(targetPath to branch)
             } else {
@@ -75,6 +89,11 @@ object GitWorktreeHelper {
             Result.failure(t)
         }
     }
+
+    internal fun isValidBranchName(branch: String): Boolean =
+        branch.isNotBlank() && !branch.startsWith("-") && !branch.startsWith("/") &&
+            !branch.endsWith("/") && !branch.endsWith(".lock") && ".." !in branch &&
+            "//" !in branch && branch.none { it.code < 32 || it in " ~^:?*[\\" }
 
     internal fun slugify(raw: String): String =
         raw.lowercase()
@@ -88,6 +107,7 @@ object GitWorktreeHelper {
             val proc = ProcessBuilder(cmd).redirectErrorStream(false).start()
             val out = proc.inputStream.bufferedReader().readText()
             val ok = proc.waitFor(3, TimeUnit.SECONDS)
+            if (!ok) proc.destroyForcibly()
             if (ok && proc.exitValue() == 0) out else null
         } catch (_: Throwable) {
             null

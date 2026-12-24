@@ -2,25 +2,36 @@
 
 **Built by agents, run by agents, configured by agents.**
 
-Herdr / tmux-style 1-to-4 quadrant multi-agent view inside a dockable, detachable JetBrains Tool Window. Run up to four simultaneous ideas side by side, glance across all of them in your IDE, and click straight in when one needs approval.
+Herdr / tmux-style 1-to-4 quadrant multi-agent view inside a dockable, detachable JetBrains Tool Window. Four live agent terminals, glanceable, with approval triage — not another chat GUI.
+
+![Quadrants](docs/images/quadrants.svg)
+
+## Why
+AgentDock is ACP chat, AgentBridge gives agents IDE tools, Kilo manages worktrees. Agent Multi-View is the missing piece: **four live terminals side by side**, agent-configured by JSON, amber when one waits for you.
 
 ## Features
-- **Dockable & Detachable Tool Window**: Keep it docked in the IDE or pop it out (`Detach ↗`) onto a second monitor.
-- **GitHub Copilot default + Claude built in**: New quadrants always default to **GitHub Copilot** (`copilot`), with **Claude** (`claude`) one click away in every quadrant header.
-- **Proportional Split Resizing**: Nested `OnePixelSplitter`s preserve your exact relative split ratios (`rowRatio`, `topColRatio`, `botColRatio`) when resizing or detaching the window, with a 1-click `50/50` reset.
-- **Live Global & Per-Quadrant Font Sizing**: Scale font size globally (`Font − / +`) or per quadrant (`A− / A+`) without restarting running agents.
-- **Agent-Native Live JSON Config**: Everything lives in `.idea/agent-multi-view.json` with a bundled JSON Schema (`.idea/agent-multi-view.schema.json`). Any AI agent (or human) editing that file hot-reloads the live IDE layout immediately — no restart required.
+1. **1–4 quadrants**, proportional splits, zoom (`Alt+Z`), focus (`Alt+1`–`4`), detach to second monitor (the real mode — four terminals docked at the bottom is cramped).
+2. **Approval triage**: prompt detection + Pi status files, amber quadrant, Quick Approve/Deny, `Alt+N` next waiting, `Alt+Y` approve.
+3. **Providers**: GitHub Copilot default, Claude, Pi Agent, Pi Swarm/Herdr, plus custom commands. Provider button shows label; tooltip/footer show exact command.
+4. **Worktree isolation**: per-quadrant branch badge, one-click sibling Git worktree, IDE diff glance.
+5. **Agent-native JSON**: `.idea/agent-multi-view.json` + schema, hot-reload layout/provider/font/window without restarting agents.
+6. **Pi status contract**: agents write `.idea/agent-multi-view-status-q{id}.json` (`waiting_approval`/`done`/`failed`, prompt, cost, tokens); plugin prefers it over regex scraping. See [docs/PI-SWARM-BRIDGE.md](docs/PI-SWARM-BRIDGE.md).
+7. **Native theme tokens**, global/per-quadrant fonts.
 
-## Agent-Configurable JSON (`.idea/agent-multi-view.json`)
-Ask Copilot, Claude, or any agent in your project to reconfigure your IDE:
-- *"Make the top row 65% tall and bump font size to 14"* → edits `layout.rowRatio` and `font.globalSize`.
-- *"Switch quadrant 2 to Claude and label it auth-refactor"* → edits `panes[1].provider` and `panes[1].label`.
-- *"Detach the multi-view window and zoom quadrant 1"* → edits `window.mode` (`"windowed"`) and `window.zoomedPane` (`1`).
+## Security — read this
+A cloned repo can carry `.idea/agent-multi-view.json`. **Auto-start never runs repo-supplied commands without explicit per-project trust.** Trust is stored outside the repo in IDE properties and bound to a SHA-256 fingerprint of the exact auto-start commands/args/cwd; changing them re-prompts. Args are shell-quoted, worktree names sanitised against traversal/option injection, approval regexes are length/count capped, ReDoS-screened and cached. See [SECURITY.md](SECURITY.md).
+
+## Configuration
+Edit `.idea/agent-multi-view.json` (schema alongside it): `layout.activeCount`, ratios, `font.globalSize`, `panes[i].provider/label/cwd/autoStart/statusFile`, `defaults.providers`, `attention.approvePatterns` (max 20, safe patterns only), `worktree.branchPrefix/siblingDirPattern`.
 
 ## Build & Test
 ```bash
 ./gradlew test buildPlugin
+./gradlew verifyPlugin   # before Marketplace submission
 ```
+
+## Known limits
+No session restore after IDE restart, no cross-project view yet; terminal APIs are deprecated upstream and verifier-checked against current IDEs in CI.
 
 ## Licence
 MIT — see [LICENSE](LICENSE).

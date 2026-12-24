@@ -1,0 +1,7 @@
+name: Feature request
+description: Suggest an improvement
+body:
+  - type: textarea
+    id: what
+    attributes: {label: What and why?}
+    validations: {required: true}
