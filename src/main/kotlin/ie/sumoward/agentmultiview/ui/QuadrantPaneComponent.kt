@@ -386,6 +386,19 @@ class QuadrantPaneComponent(
         }
     }
 
+    /**
+     * `TerminalWidget.isCommandRunning` is the supported replacement for the
+     * deprecated `hasRunningCommands`, but it only exists from 2025.2 while
+     * the compile target is 2024.3 — call it reflectively where present.
+     */
+    @Suppress("DEPRECATION")
+    private fun isShellBusy(widget: ShellTerminalWidget): Boolean {
+        val supported = runCatching {
+            widget.javaClass.getMethod("isCommandRunning").invoke(widget) as? Boolean
+        }.getOrNull()
+        return supported ?: runCatching { widget.hasRunningCommands() }.getOrDefault(false)
+    }
+
     private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String> {
         return try {
             val buffer = widget.terminalTextBuffer
@@ -501,7 +514,7 @@ class QuadrantPaneComponent(
         ensureTerminalSpawned()
         try {
             val widget = terminalWidget ?: return
-            if (runCatching { widget.isCommandRunning }.getOrDefault(false)) {
+            if (runCatching { isShellBusy(widget) }.getOrDefault(false)) {
                 widget.ttyConnector?.write("$trimmed\n")
             } else {
                 widget.sendCommandToExecute(trimmed)
@@ -677,7 +690,7 @@ class QuadrantPaneComponent(
             activeWorkingDir = newWorkingDir
             val targetPath = runCatching { Path.of(newWorkingDir) }.getOrNull()
             val widget = terminalWidget
-            val shellIdle = widget != null && !runCatching { widget.isCommandRunning }.getOrDefault(false)
+            val shellIdle = widget != null && !runCatching { isShellBusy(widget) }.getOrDefault(false)
             if (widget != null && shellIdle && targetPath != null && Files.isDirectory(targetPath)) {
                 ProviderSpec.safeCdCommand(targetPath.toString())?.let { cdCmd ->
                     runCatching { widget.sendCommandToExecute(cdCmd) }

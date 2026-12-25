@@ -2,8 +2,8 @@
 
 ## 0.4.1
 - **JetBrains verifier criticals**: compatibility range capped at `253.*` (2025.3). The classic embedded-terminal classes behind the quadrants (`ShellTerminalWidget`/`JBTerminalWidget`) are internal/deprecated and reference `ToolWindowManager.invokeLater`, removed in 2026.2+, so claiming 2026.x compatibility was false. Supporting 2026.x requires migrating quadrants to the reworked Terminal API, which currently only lives in the Terminal tool window and is not embeddable in a custom tool window.
-- Replaced deprecated `executeCommand` / `hasRunningCommands` with supported `TerminalWidget.sendCommandToExecute` / `isCommandRunning`. All EDT scheduling already uses `Application.invokeLater`.
-- Plugin Verifier in CI now checks IC 2024.3 and IC 2025.3 (the full declared range ends).
+- Replaced deprecated `executeCommand` with supported `TerminalWidget.sendCommandToExecute`; command-running check uses `isCommandRunning` where available (2025.2+, reflective because compile target is 2024.3) with classic fallback. All EDT scheduling already uses `Application.invokeLater`.
+- Plugin Verifier in CI now checks IC 2024.3 and IU 2025.3 (the full declared range ends).
 
 ## 0.4.0
 - **Security & TrustGate hardening**:

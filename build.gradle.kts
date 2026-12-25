@@ -36,7 +36,7 @@ intellijPlatform {
             <h3>0.4.1</h3>
             <ul>
               <li>JetBrains verifier compatibility: declared range capped at 2025.3 (253.*) because the classic embedded-terminal classes used for quadrants are internal/deprecated and reference APIs removed in 2026.2+; a 2026.x build needs the reworked Terminal API.</li>
-              <li>Replaced deprecated <code>executeCommand</code>/<code>hasRunningCommands</code> calls with supported <code>TerminalWidget.sendCommandToExecute</code>/<code>isCommandRunning</code>; EDT work already uses <code>Application.invokeLater</code>, never <code>ToolWindowManager.invokeLater</code>.</li>
+              <li>Replaced deprecated <code>executeCommand</code> with supported <code>TerminalWidget.sendCommandToExecute</code>; command-running check uses <code>isCommandRunning</code> where available (2025.2+); EDT work already uses <code>Application.invokeLater</code>, never <code>ToolWindowManager.invokeLater</code>.</li>
               <li>Plugin Verifier now checks both 2024.3 and 2025.3 in CI.</li>
             </ul>
             <h3>0.4.0</h3>
@@ -71,7 +71,7 @@ intellijPlatform {
     pluginVerification {
         ides {
             ide("IC", "2024.3")
-            ide("IC", "2025.3")
+            ide("IU", "2025.3")
         }
     }
 }
