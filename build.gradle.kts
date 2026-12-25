@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "ie.sumoward"
-version = "0.4.0"
+version = "0.4.1"
 
 repositories {
     mavenCentral()
@@ -30,9 +30,15 @@ intellijPlatform {
         version = project.version.toString()
         ideaVersion {
             sinceBuild = "243"
-            untilBuild = provider { null }
+            untilBuild = "253.*"
         }
         changeNotes = """
+            <h3>0.4.1</h3>
+            <ul>
+              <li>JetBrains verifier compatibility: declared range capped at 2025.3 (253.*) because the classic embedded-terminal classes used for quadrants are internal/deprecated and reference APIs removed in 2026.2+; a 2026.x build needs the reworked Terminal API.</li>
+              <li>Replaced deprecated <code>executeCommand</code> with supported <code>TerminalWidget.sendCommandToExecute</code>; command-running check uses <code>isCommandRunning</code> where available (2025.2+); EDT work already uses <code>Application.invokeLater</code>, never <code>ToolWindowManager.invokeLater</code>.</li>
+              <li>Plugin Verifier now checks both 2024.3 and 2025.3 in CI.</li>
+            </ul>
             <h3>0.4.0</h3>
             <ul>
               <li>Security &amp; reliability: TrustGate now verifies custom/overridden provider commands even on manual launch, confines Pi status files to project/cache roots, safely checks idle shell state before live <code>cd</code>, and writes/reloads JSON atomically without clobbering partial edits.</li>
@@ -65,6 +71,7 @@ intellijPlatform {
     pluginVerification {
         ides {
             ide("IC", "2024.3")
+            ide("IU", "2025.3")
         }
     }
 }

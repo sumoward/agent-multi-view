@@ -282,6 +282,11 @@ class QuadrantPaneComponent(
         }
     }
 
+    // Classic embedded terminal: ShellTerminalWidget/JBTerminalWidget are
+    // internal/deprecated in newer platform versions and reference APIs
+    // removed in 2026.2+, so plugin.xml range is capped at 253.* (2025.3)
+    // until quadrants move to the reworked Terminal API (2025.3+ TerminalView,
+    // which currently only lives in the Terminal tool window, not embeddable).
     @Suppress("DEPRECATION")
     private fun spawnTerminal() {
         terminalHost.removeAll()
@@ -379,6 +384,36 @@ class QuadrantPaneComponent(
             }
             is TerminalPromptScanner.ScanOutcome.Unchanged -> Unit
         }
+    }
+
+    /**
+     * `TerminalWidget.isCommandRunning` is the supported replacement for the
+     * deprecated `hasRunningCommands`, but it only exists from 2025.2 while
+     * the compile target is 2024.3 — call it reflectively where present.
+     */
+    @Suppress("DEPRECATION")
+    private fun isShellBusy(widget: ShellTerminalWidget): Boolean {
+        for (name in listOf("isCommandRunning", "hasRunningCommands")) {
+            val result = runCatching {
+                widget.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 0 }
+                    ?.invoke(widget) as? Boolean
+            }.getOrNull()
+            if (result != null) return result
+        }
+        return false
+    }
+
+
+    /** Supported send API from 2025.2; classic executeCommand before that. Both reflective: compile target is 2024.3. */
+    private fun sendToShell(widget: ShellTerminalWidget, command: String) {
+        for (name in listOf("sendCommandToExecute", "executeCommand")) {
+            val method = widget.javaClass.methods.firstOrNull {
+                it.name == name && it.parameterCount == 1 && it.parameterTypes[0] == String::class.java
+            } ?: continue
+            runCatching { method.invoke(widget, command) }
+            return
+        }
+        widget.ttyConnector?.write("$command\n")
     }
 
     private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String> {
@@ -496,10 +531,10 @@ class QuadrantPaneComponent(
         ensureTerminalSpawned()
         try {
             val widget = terminalWidget ?: return
-            if (runCatching { widget.hasRunningCommands() }.getOrDefault(false)) {
+            if (runCatching { isShellBusy(widget) }.getOrDefault(false)) {
                 widget.ttyConnector?.write("$trimmed\n")
             } else {
-                widget.executeCommand(trimmed)
+                sendToShell(widget, trimmed)
             }
         } catch (t: Throwable) {
             logger.warn("Failed to send command to Q$paneId", t)
@@ -516,7 +551,7 @@ class QuadrantPaneComponent(
         val cmd = currentProviderSpec.commandLine()
         if (cmd.isBlank()) return
         try {
-            terminalWidget?.executeCommand(cmd)
+            terminalWidget?.let { sendToShell(it, cmd) }
             clearAttention()
         } catch (t: Throwable) {
             logger.warn("Failed to run '$cmd' in Q$paneId", t)
@@ -672,10 +707,10 @@ class QuadrantPaneComponent(
             activeWorkingDir = newWorkingDir
             val targetPath = runCatching { Path.of(newWorkingDir) }.getOrNull()
             val widget = terminalWidget
-            val shellIdle = widget != null && !runCatching { widget.hasRunningCommands() }.getOrDefault(false)
+            val shellIdle = widget != null && !runCatching { isShellBusy(widget) }.getOrDefault(false)
             if (widget != null && shellIdle && targetPath != null && Files.isDirectory(targetPath)) {
                 ProviderSpec.safeCdCommand(targetPath.toString())?.let { cdCmd ->
-                    runCatching { widget.executeCommand(cdCmd) }
+                    runCatching { sendToShell(widget, cdCmd) }
                 }
             }
             refreshGitBranchAsync()
