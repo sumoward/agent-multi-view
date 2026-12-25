@@ -17,9 +17,12 @@ Every v0.2 UX pattern built into **Agent Multi-View** translates directly to **P
 ## 4. 1-Keystroke Triage & Diff Glance
 - **In Pi Swarm**: Bind a tmux shortcut to send `y\n` to the highlighted waiting pane without full-attaching, and another to run `git -C <pane-cwd> diff --stat` in a popup (`tmux display-popup`).
 
-## Implemented status contract (0.3.0)
+## Implemented status contract (0.3.0+, hardened in 0.4.x)
 Write atomically (tmp file + rename) to `.idea/agent-multi-view-status-q{id}.json` (or `panes[i].statusFile`):
 ```json
 {"state":"waiting_approval","prompt":"Run tests? [y/N]","updatedAt":"2026-12-24T23:00:00Z","costUsd":0.0,"tokens":1234,"label":"worker-1"}
 ```
-States: `running`, `waiting_approval`, `done`, `failed`. The plugin polls this file, prefers it over regex scraping, shows cost/tokens in the quadrant footer, and clears attention on `done`/`failed`.
+- **States**: `running`, `waiting_approval`, `done`, `failed`. The plugin polls this file off the EDT, prefers it over regex scraping, shows cost/tokens in the quadrant footer, and clears attention on `done`/`failed`.
+- **Freshness**: `updatedAt` (ISO-8601 UTC timestamp) is required and must be no older than **10 minutes** (and not in the future). Stale or missing-timestamp files are ignored so they neither re-arm approvals nor suppress live terminal prompt detection.
+- **Confinement & size cap**: `statusFile` paths are confined (after symlink resolution via `toRealPath()`) to the project root or `~/.cache/pi-agent/`, and reads are capped at **8 KB** (`8192` bytes).
+- **Bell alerts**: Terminal bell (`\a`) notifications are tracked separately from actionable approval prompts and auto-clear when the pane gains focus or resumes non-whitespace output.

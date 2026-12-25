@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- **2024.3 PTY startup & lifecycle**: replaced `LocalTerminalDirectRunner.createProcess(String)` with `configureStartupOptions` + `createProcess(ShellStartupOptions)` for IntelliJ 2024.3 compatibility; initialized `panes` before starting sessions; unified manual launch and terminal spawn to prevent double dispatch; reset blocked/scanner state on session and config transitions.
+- **Pi status freshness & bell separation**: `PiStatus` now enforces a 10-minute `updatedAt` freshness window, `toRealPath()` containment under the project root or `~/.cache/pi-agent/`, and an 8 KB read cap. Bell-only alerts are separated from actionable approval prompts (auto-clearing on focus or resumed non-whitespace output) and quick replies require an active session.
+- **Config hot-reload & atomic writes**: replaced predictable `.tmp` sibling writes with `Files.createTempFile` + atomic move, recreated deleted config files on save, closed `WatchService` on registration failure or invalidation, cancelled pending debounced writes on external reload, and allowed external reverts back to previously-written JSON.
+- **Worktree, layout & schema**: verified existing sibling directories are registered git worktrees on the expected branch (without requiring Git 2.36), exited zoom when focusing a hidden pane via shortcut, preserved terminal components on non-structural layout updates, and aligned `agent-multi-view.schema.json` bounds with runtime `AgentMultiViewConfig`.
+
 ## 0.4.1
 - **JetBrains verifier criticals**: compatibility range capped at `253.*` (2025.3). The classic embedded-terminal classes behind the quadrants (`ShellTerminalWidget`/`JBTerminalWidget`) are internal/deprecated and reference `ToolWindowManager.invokeLater`, removed in 2026.2+, so claiming 2026.x compatibility was false. Supporting 2026.x requires migrating quadrants to the reworked Terminal API, which currently only lives in the Terminal tool window and is not embeddable in a custom tool window.
 - Replaced deprecated `executeCommand` with supported `TerminalWidget.sendCommandToExecute`; command-running check uses `isCommandRunning` where available (2025.2+, reflective because compile target is 2024.3) with classic fallback. All EDT scheduling already uses `Application.invokeLater`.
