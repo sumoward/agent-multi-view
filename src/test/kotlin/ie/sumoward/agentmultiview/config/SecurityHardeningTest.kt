@@ -160,6 +160,19 @@ class SecurityHardeningTest {
             assertEquals(branch, GitWorktreeHelper.currentBranch(wtPath))
             assertEquals(sandbox.normalize(), wtPath.parent)
 
+            assertEquals(
+                wtPath to branch,
+                GitWorktreeHelper.createIsolatedWorktree(repo, 2, "Auth PKCE", WorktreeConfig()).getOrThrow()
+            )
+            val unrelated = Files.createDirectory(sandbox.resolve("demo-repo-q3-unrelated"))
+            assertTrue(GitWorktreeHelper.createIsolatedWorktree(repo, 3, "Unrelated", WorktreeConfig()).isFailure)
+            assertTrue(Files.isDirectory(unrelated))
+            assertTrue(
+                GitWorktreeHelper.createIsolatedWorktree(
+                    repo, 2, "Auth PKCE", WorktreeConfig(branchPrefix = "other")
+                ).isFailure
+            )
+
             // Modify file and verify unifiedDiff captures status + diff
             Files.writeString(wtPath.resolve("README.md"), "# Demo Updated\n")
             val diff = GitWorktreeHelper.unifiedDiff(wtPath)

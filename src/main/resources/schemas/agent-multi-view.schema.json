@@ -88,9 +88,10 @@
         },
         "globalSize": {
           "type": "integer",
-          "minimum": 8,
-          "maximum": 24,
-          "default": 12
+          "minimum": 6,
+          "maximum": 36,
+          "default": 12,
+          "description": "Clamped to the configured minSize and maxSize (8–24 by default)."
         },
         "minSize": {
           "type": "integer",
@@ -155,19 +156,21 @@
         },
         "providers": {
           "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$" },
           "additionalProperties": {
             "type": "object",
-            "required": ["label", "command"],
             "properties": {
-              "label": { "type": "string" },
-              "command": { "type": "string" },
+              "label": { "type": "string", "maxLength": 64 },
+              "command": { "type": "string", "minLength": 1, "maxLength": 256 },
               "args": {
                 "type": "array",
-                "items": { "type": "string" },
+                "maxItems": 32,
+                "items": { "type": "string", "maxLength": 512 },
                 "default": []
               }
             }
-          }
+          },
+          "description": "Built-in keys can override individual fields. Custom providers need a non-blank command."
         }
       },
       "additionalProperties": false
@@ -185,7 +188,7 @@
             "minimum": 1,
             "maximum": 4
           },
-          "label": { "type": "string" },
+          "label": { "type": "string", "maxLength": 64 },
           "provider": {
             "type": "string",
             "default": "copilot",
@@ -193,6 +196,7 @@
           },
           "cwd": {
             "type": "string",
+            "maxLength": 1024,
             "default": "."
           },
           "fontDelta": {
@@ -207,7 +211,8 @@
           },
           "statusFile": {
             "type": ["string", "null"],
-            "description": "Pi status JSON path (confined to project root or ~/.cache/pi-agent); default .idea/agent-multi-view-status-q{id}.json"
+            "maxLength": 1024,
+            "description": "Pi status JSON path (confined to project root or ~/.cache/pi-agent); default .idea/agent-multi-view-status-q{id}.json for Pi and Herdr. Status must have an updatedAt timestamp no older than 10 minutes."
           }
         },
         "additionalProperties": false

@@ -1,13 +1,34 @@
 package ie.sumoward.agentmultiview.config
 
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
+import ie.sumoward.agentmultiview.ui.QuadrantLayoutStructure
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class AgentMultiViewConfigTest {
+
+    @Test
+    fun `only structural quadrant changes invalidate the layout hierarchy`() {
+        val base = AgentMultiViewConfig.default()
+        val structure = QuadrantLayoutStructure.from(base)
+        val cosmeticChange = base.withPane(1) { it.copy(label = "New title") }
+            .copy(layout = base.layout.copy(rowRatio = 0.6), font = base.font.copy(globalSize = 14))
+        assertEquals(structure, QuadrantLayoutStructure.from(cosmeticChange))
+
+        val structuralChanges = listOf(
+            base.copy(layout = base.layout.copy(activeCount = 2)),
+            base.copy(layout = base.layout.copy(mode = LayoutConfig.MODE_FIXED)),
+            base.copy(layout = base.layout.copy(twoPaneSplit = LayoutConfig.SPLIT_VERTICAL)),
+            base.copy(window = base.window.copy(zoomedPane = 2)),
+            base.copy(window = base.window.copy(anchor = WindowConfig.ANCHOR_LEFT)),
+            base.copy(window = base.window.copy(mode = WindowConfig.MODE_WINDOWED))
+        )
+        structuralChanges.forEach { assertNotEquals(structure, QuadrantLayoutStructure.from(it)) }
+    }
 
     @Test
     fun `defaults to GitHub Copilot with Claude, Pi Agent, and Herdr built in`() {

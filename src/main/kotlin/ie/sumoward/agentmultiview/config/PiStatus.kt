@@ -2,7 +2,12 @@ package ie.sumoward.agentmultiview.config
 
 import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.time.Duration
+import java.time.Instant
+import java.time.format.DateTimeParseException
 import java.util.Locale
 
 /**
@@ -24,6 +29,15 @@ data class PiStatus(
     val isWaiting: Boolean get() = state == STATE_WAITING
     val isFinished: Boolean get() = state == STATE_DONE || state == STATE_FAILED
 
+    fun isFresh(now: Instant = Instant.now()): Boolean {
+        val timestamp = try {
+            Instant.parse(updatedAt ?: return false)
+        } catch (_: DateTimeParseException) {
+            return false
+        }
+        return timestamp <= now && Duration.between(timestamp, now) <= MAX_AGE
+    }
+
     fun footerSuffix(): String {
         val parts = mutableListOf<String>()
         if (state.isNotBlank()) parts += state
@@ -39,6 +53,8 @@ data class PiStatus(
         const val STATE_FAILED = "failed"
         private val VALID = setOf(STATE_RUNNING, STATE_WAITING, STATE_DONE, STATE_FAILED)
         private val GSON = Gson()
+        private val MAX_AGE = Duration.ofMinutes(10)
+        private const val MAX_BYTES = 8192
 
         fun defaultStatusFile(paneId: Int): String = ".idea/agent-multi-view-status-q$paneId.json"
 
@@ -73,8 +89,29 @@ data class PiStatus(
             return null
         }
 
+        fun readFresh(
+            projectBasePath: String?,
+            configuredStatusFile: String?,
+            paneId: Int,
+            userHome: String = System.getProperty("user.home").orEmpty(),
+            now: Instant = Instant.now()
+        ): PiStatus? {
+            val base = projectBasePath ?: return null
+            val candidate = resolveSafeStatusPath(base, configuredStatusFile, paneId, userHome) ?: return null
+            return runCatching {
+                val projectRoot = Path.of(base).toAbsolutePath().normalize()
+                val allowedRoot = if (candidate.startsWith(projectRoot)) projectRoot
+                else Path.of(userHome, ".cache", "pi-agent").toAbsolutePath().normalize()
+                val realPath = candidate.toRealPath()
+                if (!realPath.startsWith(allowedRoot.toRealPath()) || !Files.isRegularFile(realPath)) return null
+                val bytes = Files.newInputStream(realPath, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(MAX_BYTES + 1) }
+                if (bytes.size > MAX_BYTES) return null
+                parse(bytes.toString(Charsets.UTF_8))?.takeIf { it.isFresh(now) }
+            }.getOrNull()
+        }
+
         fun parse(raw: String): PiStatus? {
-            if (raw.isBlank() || raw.length > 8192) return null
+            if (raw.isBlank() || raw.length > MAX_BYTES) return null
             return try {
                 val parsed = GSON.fromJson(raw, PiStatus::class.java) ?: return null
                 parsed.copy(
