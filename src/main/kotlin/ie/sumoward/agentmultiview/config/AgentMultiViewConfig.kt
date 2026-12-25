@@ -91,7 +91,7 @@ data class AttentionConfig(
             "\\[y/N\\]",
             "\\[Y/n\\]",
             "Allow\\?\\s*(\\(|$)",
-            "Do you want to proceed\\?",
+            "Do you want to proceed[^?]*\\?",
             "Proceed\\?\\s*\\[y/N\\]",
             "Approve\\?\\s*\\[y/N\\]"
         )
