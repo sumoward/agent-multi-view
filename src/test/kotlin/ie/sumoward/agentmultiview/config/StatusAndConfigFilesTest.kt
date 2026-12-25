@@ -94,6 +94,24 @@ class StatusAndConfigFilesTest {
         assertFalse(file.writeIfUnchanged(path, pending))
     }
 
+    @Test
+    fun `saving recreates a deleted config with or without a watcher reload`() = withSandbox { sandbox ->
+        val path = sandbox.resolve("agent-multi-view.json")
+        val file = AgentMultiViewConfigFile()
+        val original = AgentMultiViewConfig.default()
+        val updated = original.copy(layout = original.layout.copy(activeCount = 2))
+
+        assertTrue(file.writeIfUnchanged(path, original))
+        Files.delete(path)
+        assertNull(file.reload(path))
+        assertTrue(file.writeIfUnchanged(path, updated))
+        assertEquals(updated.toJson(), Files.readString(path))
+
+        Files.delete(path)
+        assertTrue(file.writeIfUnchanged(path, original))
+        assertEquals(original.toJson(), Files.readString(path))
+    }
+
     private val waitingJson = """{"state":"waiting_approval","updatedAt":"$now"}"""
 
     private inline fun withSandbox(block: (Path) -> Unit) {

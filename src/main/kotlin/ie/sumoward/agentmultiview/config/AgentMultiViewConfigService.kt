@@ -261,13 +261,18 @@ internal class AgentMultiViewConfigFile {
     private var lastObservedJson: String? = null
 
     fun reload(path: Path): Result<AgentMultiViewConfig>? {
-        val raw = read(path) ?: return null
+        val raw = read(path)
         if (raw == lastObservedJson) return null
+        if (raw == null) {
+            lastObservedJson = null
+            return null
+        }
         return AgentMultiViewConfig.tryParseJson(raw).onSuccess { lastObservedJson = raw }
     }
 
     fun writeIfUnchanged(path: Path, config: AgentMultiViewConfig): Boolean {
-        if (read(path) != lastObservedJson) return false
+        val raw = read(path)
+        if (raw != null && raw != lastObservedJson) return false
         val json = config.toJson()
         writeAtomically(path, json.toByteArray(StandardCharsets.UTF_8))
         lastObservedJson = json
