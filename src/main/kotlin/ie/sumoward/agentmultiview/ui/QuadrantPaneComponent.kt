@@ -282,6 +282,11 @@ class QuadrantPaneComponent(
         }
     }
 
+    // Classic embedded terminal: ShellTerminalWidget/JBTerminalWidget are
+    // internal/deprecated in newer platform versions and reference APIs
+    // removed in 2026.2+, so plugin.xml range is capped at 253.* (2025.3)
+    // until quadrants move to the reworked Terminal API (2025.3+ TerminalView,
+    // which currently only lives in the Terminal tool window, not embeddable).
     @Suppress("DEPRECATION")
     private fun spawnTerminal() {
         terminalHost.removeAll()
@@ -496,10 +501,10 @@ class QuadrantPaneComponent(
         ensureTerminalSpawned()
         try {
             val widget = terminalWidget ?: return
-            if (runCatching { widget.hasRunningCommands() }.getOrDefault(false)) {
+            if (runCatching { widget.isCommandRunning }.getOrDefault(false)) {
                 widget.ttyConnector?.write("$trimmed\n")
             } else {
-                widget.executeCommand(trimmed)
+                widget.sendCommandToExecute(trimmed)
             }
         } catch (t: Throwable) {
             logger.warn("Failed to send command to Q$paneId", t)
@@ -516,7 +521,7 @@ class QuadrantPaneComponent(
         val cmd = currentProviderSpec.commandLine()
         if (cmd.isBlank()) return
         try {
-            terminalWidget?.executeCommand(cmd)
+            terminalWidget?.sendCommandToExecute(cmd)
             clearAttention()
         } catch (t: Throwable) {
             logger.warn("Failed to run '$cmd' in Q$paneId", t)
@@ -672,10 +677,10 @@ class QuadrantPaneComponent(
             activeWorkingDir = newWorkingDir
             val targetPath = runCatching { Path.of(newWorkingDir) }.getOrNull()
             val widget = terminalWidget
-            val shellIdle = widget != null && !runCatching { widget.hasRunningCommands() }.getOrDefault(false)
+            val shellIdle = widget != null && !runCatching { widget.isCommandRunning }.getOrDefault(false)
             if (widget != null && shellIdle && targetPath != null && Files.isDirectory(targetPath)) {
                 ProviderSpec.safeCdCommand(targetPath.toString())?.let { cdCmd ->
-                    runCatching { widget.executeCommand(cdCmd) }
+                    runCatching { widget.sendCommandToExecute(cdCmd) }
                 }
             }
             refreshGitBranchAsync()
