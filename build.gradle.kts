@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "ie.sumoward"
-version = "0.3.0"
+version = "0.4.0"
 
 repositories {
     mavenCentral()
@@ -33,9 +33,21 @@ intellijPlatform {
             untilBuild = provider { null }
         }
         changeNotes = """
-            <h3>0.3.0</h3><ul><li>Trust gate for repo-supplied auto-start commands.</li><li>Shell quoting, worktree and regex hardening.</li><li>Pi status-file contract with cost/tokens.</li></ul><h3>0.2.0</h3>
+            <h3>0.4.0</h3>
             <ul>
-              <li>Automatic approval/permission prompt detection (configurable regexes + terminal bell) with inline Quick Approve (y) / Deny (n) bar and Alt+N jump to next waiting quadrant.</li>
+              <li>Security &amp; reliability: TrustGate now verifies custom/overridden provider commands even on manual launch, confines Pi status files to project/cache roots, safely checks idle shell state before live <code>cd</code>, and writes/reloads JSON atomically without clobbering partial edits.</li>
+              <li>Responsive UX: lazy PTY initialization, instant terminal bell (<code>\a</code>) attention hook, active-line prompt auto-clearing, off-EDT status/Git polling, and HiDPI font scaling.</li>
+              <li>Ergonomics: native speed-search provider &amp; shell menu, inline double-click idea rename, Broadcast prompt action (<code>Alt+B</code>), live <code>window.anchor</code> sync, anchor-aware 2-pane split, and Fixed 2&times;2 activation cards.</li>
+            </ul>
+            <h3>0.3.0</h3>
+            <ul>
+              <li>Trust gate for repo-supplied auto-start commands.</li>
+              <li>Shell quoting, worktree and regex hardening.</li>
+              <li>Pi status-file contract with cost/tokens.</li>
+            </ul>
+            <h3>0.2.0</h3>
+            <ul>
+              <li>Automatic approval/permission prompt detection with inline Quick Approve (y) / Deny (n) bar and Alt+N jump to next waiting quadrant.</li>
               <li>Per-quadrant Git branch badge, 1-click isolated Git worktree creation, and native IDE Diff Glance.</li>
               <li>Native JetBrains New UI / Darcula / Light theme tokens with live Look &amp; Feel switching.</li>
               <li>Built-in Pi Agent and Pi Swarm / Herdr provider presets alongside GitHub Copilot (default) and Claude.</li>

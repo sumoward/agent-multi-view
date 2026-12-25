@@ -6,12 +6,12 @@
     Four live agent terminals in one glanceable JetBrains tool window.
     Built by agents, run by agents, configured by agents.
     <ul>
-      <li>1-4 quadrants, proportional splits, zoom, detach to a second monitor.</li>
-      <li>Approval triage: amber quadrant, Quick Approve/Deny, Alt+N next waiting, Alt+Y approve.</li>
-      <li>Copilot default, Claude, Pi Agent, Pi Swarm/Herdr and custom providers.</li>
+      <li>1-4 quadrants, proportional splits, zoom, re-anchor, or detach to a second monitor.</li>
+      <li>Approval triage: amber quadrant, terminal bell hook, Quick Approve/Deny, Alt+N next waiting, Alt+Y approve, Alt+B broadcast.</li>
+      <li>Copilot default, Claude, Pi Agent, Pi Swarm/Herdr and custom providers via native speed-search menu.</li>
       <li>Per-quadrant branch badge, Git worktree isolation and diff glance.</li>
-      <li>Agent-native JSON config with schema and hot-reload; Pi status-file contract with cost/tokens.</li>
-      <li>Security: repo-supplied auto-start requires explicit per-project trust bound to the exact commands.</li>
+      <li>Agent-native JSON config with schema and atomic hot-reload; Pi status-file contract with cost/tokens.</li>
+      <li>Security: repo-supplied auto-start and custom provider commands require explicit per-project trust bound to SHA-256 command fingerprint.</li>
     </ul>
   ]]></description>
 
@@ -35,6 +35,7 @@
 
   <actions>
     <group id="ie.sumoward.agentmultiview.Actions" text="Agent Multi-View" popup="true">
+      <add-to-group group-id="ToolsMenu" anchor="last"/>
       <action id="ie.sumoward.agentmultiview.FocusQ1"
               class="ie.sumoward.agentmultiview.actions.FocusQuadrant1Action"
               text="Focus Quadrant 1"
@@ -74,9 +75,16 @@
       <action id="ie.sumoward.agentmultiview.QuickApprove"
               class="ie.sumoward.agentmultiview.actions.QuickApproveAction"
               text="Quick Approve Waiting Quadrant (y)"
-              description="Send 'y' approval to the focused or next waiting quadrant">
+              description="Send 'y' approval (or open trust review) for the focused or next waiting quadrant">
         <keyboard-shortcut keymap="$default" first-keystroke="alt Y"/>
       </action>
+      <action id="ie.sumoward.agentmultiview.BroadcastPrompt"
+              class="ie.sumoward.agentmultiview.actions.BroadcastPromptAction"
+              text="Broadcast Prompt to Active Quadrants…"
+              description="Send a prompt or command simultaneously to all active Agent Multi-View quadrants">
+        <keyboard-shortcut keymap="$default" first-keystroke="alt B"/>
+      </action>
+      <separator/>
       <action id="ie.sumoward.agentmultiview.IncreaseFont"
               class="ie.sumoward.agentmultiview.actions.IncreaseFontSizeAction"
               text="Increase Agent Multi-View Font Size"
@@ -93,6 +101,10 @@
               class="ie.sumoward.agentmultiview.actions.OpenAgentConfigAction"
               text="Open agent-multi-view.json"
               description="Open the live-reloaded JSON configuration file"/>
+      <action id="ie.sumoward.agentmultiview.RevokeTrust"
+              class="ie.sumoward.agentmultiview.actions.RevokeTrustAction"
+              text="Revoke Trusted Commands"
+              description="Clear saved auto-start and custom provider trust for this project"/>
     </group>
   </actions>
 </idea-plugin>

@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://sumoward.github.io/agent-multi-view/schema/v1.json",
   "title": "Agent Multi-View Configuration",
-  "description": "Live-reloaded configuration for the Agent Multi-View JetBrains plugin. Edit this file (manually or via an AI agent) to resize quadrants proportionally, adjust global or per-pane font sizes, tune approval prompt detection regexes, isolate panes into Git worktrees, switch between GitHub Copilot, Claude, Pi Agent, or Pi Swarm/Herdr, zoom a quadrant, or dock/detach the tool window. Changes apply live without restarting running agents.",
+  "description": "Live-reloaded configuration for the Agent Multi-View JetBrains plugin. Edit this file (manually or via an AI agent) to resize quadrants proportionally, adjust global or per-pane font sizes, tune approval prompt detection regexes, isolate panes into Git worktrees, switch between GitHub Copilot, Claude, Pi Agent, or Pi Swarm/Herdr, zoom a quadrant, or dock/detach/re-anchor the tool window. Changes apply live without restarting running agents.",
   "type": "object",
   "properties": {
     "$schema": {
@@ -17,28 +17,16 @@
       "properties": {
         "mode": {
           "type": "string",
-          "enum": [
-            "docked",
-            "floating",
-            "windowed"
-          ],
+          "enum": ["docked", "floating", "windowed"],
           "default": "docked"
         },
         "anchor": {
           "type": "string",
-          "enum": [
-            "bottom",
-            "right",
-            "left",
-            "top"
-          ],
+          "enum": ["bottom", "right", "left", "top"],
           "default": "bottom"
         },
         "zoomedPane": {
-          "type": [
-            "integer",
-            "null"
-          ],
+          "type": ["integer", "null"],
           "minimum": 1,
           "maximum": 4,
           "default": null
@@ -57,11 +45,14 @@
         },
         "mode": {
           "type": "string",
-          "enum": [
-            "adaptive",
-            "fixed"
-          ],
+          "enum": ["adaptive", "fixed"],
           "default": "adaptive"
+        },
+        "twoPaneSplit": {
+          "type": "string",
+          "enum": ["auto", "horizontal", "vertical"],
+          "default": "auto",
+          "description": "2-pane split direction: 'auto' stacks vertically on left/right docks and side-by-side on bottom/top docks."
         },
         "rowRatio": {
           "type": "number",
@@ -92,10 +83,7 @@
       "type": "object",
       "properties": {
         "family": {
-          "type": [
-            "string",
-            "null"
-          ],
+          "type": ["string", "null"],
           "default": null
         },
         "globalSize": {
@@ -121,7 +109,7 @@
     },
     "attention": {
       "type": "object",
-      "description": "Automatic approval/permission prompt detection for unfocused quadrants.",
+      "description": "Automatic approval/permission prompt and terminal bell detection for quadrants.",
       "properties": {
         "enabled": {
           "type": "boolean",
@@ -137,7 +125,7 @@
             "type": "string",
             "maxLength": 120
           },
-          "description": "Case-insensitive regex patterns matched against ANSI-stripped terminal output lines.",
+          "description": "Case-insensitive regex patterns matched against ANSI-stripped active bottom terminal lines.",
           "maxItems": 20
         }
       },
@@ -169,22 +157,13 @@
           "type": "object",
           "additionalProperties": {
             "type": "object",
-            "required": [
-              "label",
-              "command"
-            ],
+            "required": ["label", "command"],
             "properties": {
-              "label": {
-                "type": "string"
-              },
-              "command": {
-                "type": "string"
-              },
+              "label": { "type": "string" },
+              "command": { "type": "string" },
               "args": {
                 "type": "array",
-                "items": {
-                  "type": "string"
-                },
+                "items": { "type": "string" },
                 "default": []
               }
             }
@@ -199,18 +178,14 @@
       "maxItems": 4,
       "items": {
         "type": "object",
-        "required": [
-          "id"
-        ],
+        "required": ["id"],
         "properties": {
           "id": {
             "type": "integer",
             "minimum": 1,
             "maximum": 4
           },
-          "label": {
-            "type": "string"
-          },
+          "label": { "type": "string" },
           "provider": {
             "type": "string",
             "default": "copilot",
@@ -231,11 +206,8 @@
             "default": false
           },
           "statusFile": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Pi status JSON path; default .idea/agent-multi-view-status-q{id}.json"
+            "type": ["string", "null"],
+            "description": "Pi status JSON path (confined to project root or ~/.cache/pi-agent); default .idea/agent-multi-view-status-q{id}.json"
           }
         },
         "additionalProperties": false

@@ -6,11 +6,13 @@ import com.intellij.openapi.ui.Messages
 import java.security.MessageDigest
 
 /**
- * Repo-supplied `.idea/agent-multi-view.json` must never execute commands on
- * project open without explicit, per-project trust. Trust is stored in IDE
- * application properties (outside the repository) and bound to the exact
- * execution fingerprint: changing any auto-start command, args or cwd
- * invalidates prior trust and re-prompts.
+ * Repo-supplied `.idea/agent-multi-view.json` must never execute auto-start or
+ * custom/overridden provider commands without explicit, per-project trust.
+ *
+ * Trust is stored in IDE application properties (outside the repository) and
+ * bound to the SHA-256 [AgentMultiViewConfig.executionFingerprint]: changing
+ * any auto-start command, custom provider command/args, or cwd invalidates
+ * prior trust and re-prompts.
  */
 object TrustGate {
     private const val KEY_PREFIX = "ie.sumoward.agentmultiview.trusted."
@@ -28,16 +30,21 @@ object TrustGate {
         return PropertiesComponent.getInstance().getValue(key(project)) == fingerprint
     }
 
+    fun isPaneTrusted(project: Project, config: AgentMultiViewConfig, paneId: Int): Boolean {
+        if (!config.paneRequiresTrust(paneId)) return true
+        return isTrusted(project, config)
+    }
+
     /** Prompt once; returns true only if the user explicitly trusts these exact commands. */
     fun requestTrust(project: Project, config: AgentMultiViewConfig): Boolean {
         if (isTrusted(project, config)) return true
-        val commands = config.autoStartCommands().joinToString("\n")
+        val summary = config.trustSummaryLines().joinToString("\n")
         val answer = Messages.showYesNoDialog(
             project,
-            "This project's .idea/agent-multi-view.json asks Agent Multi-View to auto-start:\n\n" +
-                commands + "\n\nTrust this project to run exactly these commands on open? " +
-                "Trust is stored outside the repository and is revoked automatically if the commands change.",
-            "Trust Agent Multi-View Auto-Start?",
+            "This project's .idea/agent-multi-view.json defines custom or auto-start commands:\n\n" +
+                summary + "\n\nTrust this project to run exactly these commands? " +
+                "Trust is stored outside the repository and is revoked automatically if any command, argument, or directory changes.",
+            "Trust Agent Multi-View Commands?",
             "Trust and Run",
             "Do Not Run",
             Messages.getWarningIcon()

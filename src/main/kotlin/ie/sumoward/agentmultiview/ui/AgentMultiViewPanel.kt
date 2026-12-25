@@ -6,15 +6,18 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.Messages
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowAnchor
 import com.intellij.openapi.wm.ToolWindowType
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
 import ie.sumoward.agentmultiview.config.AgentMultiViewConfig
 import ie.sumoward.agentmultiview.config.AgentMultiViewConfigService
 import ie.sumoward.agentmultiview.config.DefaultsConfig
+import ie.sumoward.agentmultiview.config.LayoutConfig
 import ie.sumoward.agentmultiview.config.WindowConfig
 import java.awt.BorderLayout
 import java.awt.FlowLayout
@@ -37,7 +40,9 @@ class AgentMultiViewPanel(
     private val statusStripPanel = JPanel(BorderLayout())
     private val countButtons = mutableMapOf<Int, JetBrainsPillButton>()
     private val ideasLabel = JLabel("Ideas")
+    private val modeButton = JetBrainsPillButton("Adaptive")
     private val waitingJumpButton = JetBrainsPillButton("", AllIcons.General.BalloonWarning)
+    private val broadcastButton = JetBrainsPillButton("Broadcast", AllIcons.Actions.RunAll)
     private val fontLabel = JLabel("Font")
     private val fontReadout = JLabel("12pt")
     private val fontDecButton = JetBrainsPillButton("", AllIcons.General.ZoomOut)
@@ -61,7 +66,16 @@ class AgentMultiViewPanel(
                 paneId = id,
                 initialConfig = initial,
                 onFocusRequested = { setFocusedPane(it) },
-                onSwitchProvider = { cycleProvider(it) },
+                onSelectProvider = { paneId, providerKey ->
+                    configService.update { cfg ->
+                        cfg.withPane(paneId) { it.copy(provider = providerKey) }
+                    }
+                },
+                onRenameLabel = { paneId, newLabel ->
+                    configService.update { cfg ->
+                        cfg.withPane(paneId) { it.copy(label = newLabel) }
+                    }
+                },
                 onFontDelta = { paneId, delta -> adjustPaneFont(paneId, delta) },
                 onToggleZoom = { toggleZoom(it) },
                 onAttentionChanged = { updateAttentionIndicators() },
@@ -73,17 +87,29 @@ class AgentMultiViewPanel(
             ).also { Disposer.register(this, it) }
         }
 
-        quadPanel = ProportionalQuadPanel(panes) { row, topCol, botCol ->
-            configService.update(debounceMs = 200L) { cfg ->
-                cfg.copy(
-                    layout = cfg.layout.copy(
-                        rowRatio = row,
-                        topColRatio = topCol,
-                        botColRatio = botCol
+        quadPanel = ProportionalQuadPanel(
+            panes = panes,
+            onActivateSlot = { slotId ->
+                configService.update { cfg ->
+                    cfg.copy(
+                        layout = cfg.layout.copy(activeCount = slotId.coerceIn(1, 4)),
+                        window = cfg.window.copy(zoomedPane = null)
                     )
-                )
+                }
+                focusQuadrant(slotId)
+            },
+            onRatiosChanged = { row, topCol, botCol ->
+                configService.update(debounceMs = 200L) { cfg ->
+                    cfg.copy(
+                        layout = cfg.layout.copy(
+                            rowRatio = row,
+                            topColRatio = topCol,
+                            botColRatio = botCol
+                        )
+                    )
+                }
             }
-        }
+        )
 
         add(buildToolbar(), BorderLayout.NORTH)
         add(quadPanel, BorderLayout.CENTER)
@@ -125,6 +151,19 @@ class AgentMultiViewPanel(
             left.add(btn)
         }
 
+        modeButton.toolTipText = "Toggle Adaptive layout vs Fixed 2x2 grid"
+        modeButton.addActionListener {
+            configService.update { cfg ->
+                val nextMode = if (cfg.layout.mode == LayoutConfig.MODE_ADAPTIVE) {
+                    LayoutConfig.MODE_FIXED
+                } else {
+                    LayoutConfig.MODE_ADAPTIVE
+                }
+                cfg.copy(layout = cfg.layout.copy(mode = nextMode))
+            }
+        }
+        left.add(modeButton)
+
         waitingJumpButton.isVisible = false
         waitingJumpButton.toolTipText = "Jump to next quadrant awaiting approval (Alt+N)"
         waitingJumpButton.addActionListener { jumpToNextWaitingQuadrant() }
@@ -133,6 +172,9 @@ class AgentMultiViewPanel(
         val right = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(3), 0)).apply { isOpaque = false }
         fontLabel.font = JetBrainsUiTokens.uiSmallFont()
         fontReadout.font = JetBrainsUiTokens.consoleMonoFont(11)
+
+        broadcastButton.toolTipText = "Broadcast a prompt or command to all active quadrants (Alt+B)"
+        broadcastButton.addActionListener { promptAndBroadcast() }
 
         fontDecButton.toolTipText = "Decrease global font size across all quadrants"
         fontDecButton.addActionListener { adjustGlobalFont(-1) }
@@ -152,6 +194,7 @@ class AgentMultiViewPanel(
         jsonButton.toolTipText = "Open .idea/agent-multi-view.json (live-reloaded agent config)"
         jsonButton.addActionListener { openConfigInEditor() }
 
+        right.add(broadcastButton)
         right.add(fontLabel)
         right.add(fontDecButton)
         right.add(fontReadout)
@@ -190,6 +233,12 @@ class AgentMultiViewPanel(
             JBUI.Borders.empty(3, 8)
         )
 
+        ideasLabel.font = JetBrainsUiTokens.uiSmallFont()
+        fontLabel.font = JetBrainsUiTokens.uiSmallFont()
+        fontReadout.font = JetBrainsUiTokens.consoleMonoFont(11)
+        herdrStripLabel.font = JetBrainsUiTokens.consoleMonoFont(11)
+        ratioLabel.font = JetBrainsUiTokens.consoleMonoFont(11)
+
         ideasLabel.foreground = JetBrainsUiTokens.mutedForeground
         fontLabel.foreground = JetBrainsUiTokens.mutedForeground
         fontReadout.foreground = JBColor.foreground()
@@ -197,6 +246,7 @@ class AgentMultiViewPanel(
         herdrStripLabel.foreground = JBColor.foreground()
         ratioLabel.foreground = JetBrainsUiTokens.mutedForeground
 
+        quadPanel.refreshTheme()
         panes.values.forEach { it.refreshTheme() }
         repaint()
     }
@@ -208,9 +258,6 @@ class AgentMultiViewPanel(
         }
     }
 
-    /**
-     * Jumps directly to the next active quadrant awaiting approval/input (Alt+N).
-     */
     fun jumpToNextWaitingQuadrant() {
         val activeCount = configService.getConfig().layout.activeCount
         val orderedIds = ((focusedPaneId + 1)..activeCount).toList() + (1..focusedPaneId).toList()
@@ -218,19 +265,28 @@ class AgentMultiViewPanel(
         focusQuadrant(nextWaiting)
     }
 
-    /**
-     * Sends a 1-keystroke 'y' approval to the focused quadrant if it is awaiting approval,
-     * or to the first waiting quadrant otherwise (Alt+Y).
-     */
     fun quickApproveFocusedOrNext() {
         val focused = panes[focusedPaneId]
         if (focused != null && focused.isAwaitingAttention()) {
-            focused.sendQuickReply("y")
+            focused.handleApproveAction()
             return
         }
         val activeCount = configService.getConfig().layout.activeCount
         val waiting = (1..activeCount).mapNotNull { panes[it] }.firstOrNull { it.isAwaitingAttention() }
-        waiting?.sendQuickReply("y")
+        waiting?.handleApproveAction()
+    }
+
+    fun promptAndBroadcast() {
+        val count = configService.getConfig().layout.activeCount
+        val text = Messages.showInputDialog(
+            project,
+            "Send prompt or command simultaneously to all $count active quadrant(s):",
+            "Broadcast to Active Quadrants",
+            null
+        )?.trim()
+        if (!text.isNullOrEmpty()) {
+            (1..count).forEach { id -> panes[id]?.sendCommandOrPrompt(text) }
+        }
     }
 
     fun toggleZoomFocused() {
@@ -259,7 +315,7 @@ class AgentMultiViewPanel(
         val activeCount = configService.getConfig().layout.activeCount
         val waitingCount = (1..activeCount).count { panes[it]?.isAwaitingAttention() == true }
         waitingJumpButton.isVisible = waitingCount > 0
-        waitingJumpButton.text = "$waitingCount awaiting approval (Alt+N)"
+        waitingJumpButton.text = "$waitingCount awaiting (Alt+N)"
         toolWindow.stripeTitle = if (waitingCount > 0) {
             "${AgentMultiViewToolWindowFactory.TOOL_WINDOW_ID} ($waitingCount)"
         } else {
@@ -272,17 +328,6 @@ class AgentMultiViewPanel(
         focusedPaneId = paneId
         panes.forEach { (id, comp) -> comp.setFocusedState(id == paneId) }
         updateHerdrStrip(configService.getConfig())
-    }
-
-    private fun cycleProvider(paneId: Int) {
-        configService.update { cfg ->
-            val keys = cfg.defaults.providers.keys.toList().ifEmpty {
-                listOf(DefaultsConfig.PROVIDER_COPILOT, DefaultsConfig.PROVIDER_CLAUDE)
-            }
-            val current = cfg.panes.firstOrNull { it.id == paneId }?.provider ?: cfg.defaults.provider
-            val next = keys[(keys.indexOf(current) + 1) % keys.size]
-            cfg.withPane(paneId) { it.copy(provider = next) }
-        }
     }
 
     private fun adjustPaneFont(paneId: Int, delta: Int) {
@@ -310,6 +355,10 @@ class AgentMultiViewPanel(
     }
 
     private fun applyConfig(config: AgentMultiViewConfig) {
+        if (focusedPaneId > config.layout.activeCount) {
+            focusedPaneId = config.layout.activeCount
+        }
+
         panes.values.forEach { it.applyConfig(config) }
         quadPanel.applyConfig(config)
 
@@ -320,10 +369,21 @@ class AgentMultiViewPanel(
             btn.foreground = if (active) JetBrainsUiTokens.focusAccent else JBColor.foreground()
         }
 
+        modeButton.text = if (config.layout.mode == LayoutConfig.MODE_FIXED) "2×2" else "Adaptive"
         fontReadout.text = "${config.font.globalSize}pt"
         val isZoomed = config.window.zoomedPane != null
         zoomButton.text = if (isZoomed) "Restore" else "Zoom"
         zoomButton.icon = if (isZoomed) AllIcons.General.ActualZoom else AllIcons.General.FitContent
+
+        val desiredAnchor = when (config.window.anchor) {
+            WindowConfig.ANCHOR_RIGHT -> ToolWindowAnchor.RIGHT
+            WindowConfig.ANCHOR_LEFT -> ToolWindowAnchor.LEFT
+            WindowConfig.ANCHOR_TOP -> ToolWindowAnchor.TOP
+            else -> ToolWindowAnchor.BOTTOM
+        }
+        if (toolWindow.anchor != desiredAnchor) {
+            runCatching { toolWindow.setAnchor(desiredAnchor, null) }
+        }
 
         val desiredType = when (config.window.mode) {
             WindowConfig.MODE_WINDOWED -> ToolWindowType.WINDOWED
@@ -331,10 +391,11 @@ class AgentMultiViewPanel(
             else -> ToolWindowType.DOCKED
         }
         if (toolWindow.type != desiredType) {
-            toolWindow.setType(desiredType, null)
+            runCatching { toolWindow.setType(desiredType, null) }
         }
         detachButton.text = if (desiredType == ToolWindowType.DOCKED) "Detach" else "Dock"
 
+        panes.forEach { (id, comp) -> comp.setFocusedState(id == focusedPaneId) }
         updateAttentionIndicators()
     }
 

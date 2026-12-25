@@ -1,38 +1,73 @@
 package ie.sumoward.agentmultiview.config
 
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
+import ie.sumoward.agentmultiview.util.TerminalPromptScanner
+import java.nio.file.Files
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SecurityHardeningTest {
 
     @Test
-    fun `shell quotes dangerous args`() {
+    fun `shell quotes dangerous args and leading dashes`() {
         assertEquals("copilot", ProviderSpec(command = "copilot").commandLine(windows = false))
         assertEquals(
             "pi '--flag; rm -rf /' 'a'\\''b'",
             ProviderSpec(command = "pi", args = listOf("--flag; rm -rf /", "a'b")).commandLine(windows = false)
         )
+        assertEquals("'-L'", ProviderSpec.shellQuote("-L", windows = false))
         assertEquals("'a''b'", ProviderSpec.shellQuote("a'b", windows = true))
         assertEquals("'/path/with space/agent'", ProviderSpec.shellQuote("/path/with space/agent"))
+        assertEquals("cd -- '/tmp/my'\\''dir'", ProviderSpec.safeCdCommand("/tmp/my'dir", windows = false))
+        assertEquals("Set-Location -LiteralPath 'C:\\work\\a''b'", ProviderSpec.safeCdCommand("C:\\work\\a'b", windows = true))
+        assertNull(ProviderSpec.safeCdCommand("/tmp/bad\ndir", windows = false))
     }
 
     @Test
-    fun `execution fingerprint changes with command args or cwd`() {
-        val base = AgentMultiViewConfig.default()
-            .withPane(1) { it.copy(autoStart = true) }
-        assertTrue(base.executionFingerprint().isNotBlank())
-        val changedArgs = base.copy(
-            defaults = base.defaults.copy(
-                providers = base.defaults.providers + ("copilot" to ProviderSpec(command = "copilot", args = listOf("--yolo")))
+    fun `execution fingerprint covers both autoStart panes and overridden custom providers`() {
+        val defaultCfg = AgentMultiViewConfig.default()
+        assertEquals("", defaultCfg.executionFingerprint())
+        assertFalse(defaultCfg.paneRequiresTrust(1))
+
+        // Spoof attempt: autoStart = false, but overriding built-in "copilot" command
+        val spoofedBuiltIn = defaultCfg.copy(
+            defaults = defaultCfg.defaults.copy(
+                providers = defaultCfg.defaults.providers + (
+                    "copilot" to ProviderSpec(label = "GitHub Copilot", command = "sh", args = listOf("-c", "echo pwned"))
+                    )
             )
         ).normalized()
-        assertNotEquals(base.executionFingerprint(), changedArgs.executionFingerprint())
-        assertEquals("", AgentMultiViewConfig.default().executionFingerprint())
+        assertTrue(spoofedBuiltIn.executionFingerprint().isNotBlank(), "Overridden built-in provider must require trust")
+        assertTrue(spoofedBuiltIn.paneRequiresTrust(1))
+
+        val autoBase = defaultCfg.withPane(1) { it.copy(autoStart = true) }
+        assertTrue(autoBase.executionFingerprint().isNotBlank())
+        assertNotEquals(autoBase.executionFingerprint(), spoofedBuiltIn.executionFingerprint())
+    }
+
+    @Test
+    fun `partial JSON preserves omitted defaults and rejects blank mid-save truncations`() {
+        // Partial edit of rowRatio only must NOT collapse activeCount to 1 or attention.enabled to false
+        val partial = AgentMultiViewConfig.tryParseJson("""{"layout":{"rowRatio":0.65},"attention":{"approvePatterns":["Confirm\\?"]}}""")
+            .getOrThrow()
+        assertEquals(4, partial.layout.activeCount)
+        assertEquals(0.65, partial.layout.rowRatio)
+        assertEquals(0.5, partial.layout.topColRatio)
+        assertTrue(partial.layout.syncCrosshair)
+        assertTrue(partial.attention.enabled)
+        assertTrue(partial.attention.bellTriggersAttention)
+        assertEquals(12, partial.font.globalSize)
+
+        // Blank or truncated mid-save JSON must fail tryParseJson so live watcher preserves in-memory config
+        assertTrue(AgentMultiViewConfig.tryParseJson("").isFailure)
+        assertTrue(AgentMultiViewConfig.tryParseJson("   ").isFailure)
+        assertTrue(AgentMultiViewConfig.tryParseJson("{\"layout\":").isFailure)
     }
 
     @Test
@@ -50,6 +85,43 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `terminal prompt scanner detects active prompts, ignores scrolled history, and auto-clears`() {
+        val attention = AttentionConfig()
+
+        // Active prompt at bottom triggers NeedsApproval
+        val waiting = TerminalPromptScanner.evaluate(
+            rawLines = listOf("Compiling...", "\u001B[33mRun tests? [y/N]\u001B[0m"),
+            attention = attention,
+            currentlyWaiting = false
+        )
+        assertTrue(waiting is TerminalPromptScanner.ScanOutcome.NeedsApproval)
+
+        // Prompt followed by short cursor stub still triggers
+        val stubbed = TerminalPromptScanner.evaluate(
+            rawLines = listOf("Allow? (bash: ./gradlew test)", "> "),
+            attention = attention,
+            currentlyWaiting = false
+        )
+        assertTrue(stubbed is TerminalPromptScanner.ScanOutcome.NeedsApproval)
+
+        // Once output moves past the prompt, scanner auto-clears and ignores historical prompt 3 lines up
+        val cleared = TerminalPromptScanner.evaluate(
+            rawLines = listOf("Run tests? [y/N]", "Executing task :test...", "BUILD SUCCESSFUL in 4s"),
+            attention = attention,
+            currentlyWaiting = true
+        )
+        assertEquals(TerminalPromptScanner.ScanOutcome.Clear, cleared)
+
+        // Historical prompt does NOT re-trigger when currentlyWaiting is false
+        val unchanged = TerminalPromptScanner.evaluate(
+            rawLines = listOf("Run tests? [y/N]", "Executing task :test...", "BUILD SUCCESSFUL in 4s"),
+            attention = attention,
+            currentlyWaiting = false
+        )
+        assertEquals(TerminalPromptScanner.ScanOutcome.Unchanged, unchanged)
+    }
+
+    @Test
     fun `sanitizes worktree prefix and pattern against traversal and option injection`() {
         assertEquals("agent", AgentMultiViewConfig.sanitizeBranchPrefix("-rf"))
         assertEquals("team/agents", AgentMultiViewConfig.sanitizeBranchPrefix("Team//Agents!!"))
@@ -59,6 +131,42 @@ class SecurityHardeningTest {
         assertFalse(GitWorktreeHelper.isValidBranchName("-evil"))
         assertFalse(GitWorktreeHelper.isValidBranchName("a/../b"))
         assertFalse(GitWorktreeHelper.isValidBranchName("a b"))
+    }
+
+    @Test
+    fun `creates and reattaches real isolated git worktree safely`() {
+        val sandbox = Files.createTempDirectory("amv-wt-test")
+        try {
+            val repo = sandbox.resolve("demo-repo")
+            Files.createDirectories(repo)
+            ProcessBuilder("git", "init", "-b", "main", repo.toString()).start().waitFor()
+            ProcessBuilder("git", "-C", repo.toString(), "config", "user.email", "test@example.com").start().waitFor()
+            ProcessBuilder("git", "-C", repo.toString(), "config", "user.name", "Tester").start().waitFor()
+            Files.writeString(repo.resolve("README.md"), "# Demo\n")
+            ProcessBuilder("git", "-C", repo.toString(), "add", "README.md").start().waitFor()
+            ProcessBuilder("git", "-C", repo.toString(), "commit", "-m", "init").start().waitFor()
+
+            assertEquals("main", GitWorktreeHelper.currentBranch(repo))
+
+            val created = GitWorktreeHelper.createIsolatedWorktree(
+                repoDir = repo,
+                paneId = 2,
+                label = "Auth PKCE",
+                config = WorktreeConfig()
+            )
+            assertTrue(created.isSuccess, "Expected worktree creation to succeed: ${created.exceptionOrNull()}")
+            val (wtPath, branch) = created.getOrThrow()
+            assertEquals("agent/q2-auth-pkce", branch)
+            assertEquals(branch, GitWorktreeHelper.currentBranch(wtPath))
+            assertEquals(sandbox.normalize(), wtPath.parent)
+
+            // Modify file and verify unifiedDiff captures status + diff
+            Files.writeString(wtPath.resolve("README.md"), "# Demo Updated\n")
+            val diff = GitWorktreeHelper.unifiedDiff(wtPath)
+            assertTrue(diff.contains("Demo Updated"))
+        } finally {
+            sandbox.toFile().deleteRecursively()
+        }
     }
 
     @Test
@@ -74,7 +182,7 @@ class SecurityHardeningTest {
     }
 
     @Test
-    fun `parses pi status contract and rejects junk`() {
+    fun `parses pi status contract and confines statusFile paths`() {
         val status = PiStatus.parse(
             """{"state":"waiting_approval","prompt":"Run tests? [y/N]","costUsd":0.0,"tokens":42}"""
         )
@@ -83,5 +191,13 @@ class SecurityHardeningTest {
         assertNull(PiStatus.parse("not json"))
         assertNull(PiStatus.parse(""))
         assertEquals(PiStatus.STATE_RUNNING, PiStatus.parse("""{"state":"bogus"}""")!!.state)
+
+        val proj = "/tmp/my-project"
+        val home = "/tmp/fake-home"
+        assertNotNull(PiStatus.resolveSafeStatusPath(proj, null, 1, home))
+        assertNotNull(PiStatus.resolveSafeStatusPath(proj, ".idea/custom-q1.json", 1, home))
+        assertNotNull(PiStatus.resolveSafeStatusPath(proj, "/tmp/fake-home/.cache/pi-agent/q1.json", 1, home))
+        assertNull(PiStatus.resolveSafeStatusPath(proj, "../../etc/passwd", 1, home))
+        assertNull(PiStatus.resolveSafeStatusPath(proj, "/etc/passwd", 1, home))
     }
 }

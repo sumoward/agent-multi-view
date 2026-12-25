@@ -2,11 +2,13 @@ package ie.sumoward.agentmultiview.config
 
 import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
+import java.nio.file.Path
+import java.util.Locale
 
 /**
  * Pi Swarm / Pi Agent status-file contract (see docs/PI-SWARM-BRIDGE.md).
- * Agents write JSON atomically (tmp + rename); the plugin polls it and
- * prefers it over regex-scraping terminal output.
+ * Agents write JSON atomically (tmp + rename); the plugin polls it off the EDT
+ * and prefers it over regex-scraping terminal output.
  *
  * {"state":"waiting_approval","prompt":"Run tests? [y/N]",
  *  "updatedAt":"2026-12-24T23:00:00Z","costUsd":0.0,"tokens":1234,"label":"worker-1"}
@@ -25,7 +27,7 @@ data class PiStatus(
     fun footerSuffix(): String {
         val parts = mutableListOf<String>()
         if (state.isNotBlank()) parts += state
-        costUsd?.let { parts += "$" + "%.4f".format(it) }
+        costUsd?.let { parts += "$" + String.format(Locale.US, "%.4f", it) }
         tokens?.let { parts += "${it}tok" }
         return parts.joinToString(" · ")
     }
@@ -39,6 +41,37 @@ data class PiStatus(
         private val GSON = Gson()
 
         fun defaultStatusFile(paneId: Int): String = ".idea/agent-multi-view-status-q$paneId.json"
+
+        /**
+         * Confines repo-configured `statusFile` paths to either the project root directory
+         * or `~/.cache/pi-agent/`, preventing path traversal outside allowed status roots.
+         */
+        fun resolveSafeStatusPath(
+            projectBasePath: String?,
+            configuredStatusFile: String?,
+            paneId: Int,
+            userHome: String = System.getProperty("user.home").orEmpty()
+        ): Path? {
+            val base = projectBasePath?.takeIf { it.isNotBlank() } ?: return null
+            val projectRoot = runCatching { Path.of(base).toAbsolutePath().normalize() }.getOrNull() ?: return null
+            val relOrAbs = configuredStatusFile?.takeIf { it.isNotBlank() } ?: defaultStatusFile(paneId)
+            val candidate = runCatching {
+                val p = Path.of(relOrAbs)
+                if (p.isAbsolute) p.normalize() else projectRoot.resolve(p).normalize()
+            }.getOrNull() ?: return null
+
+            if (candidate.startsWith(projectRoot)) return candidate
+
+            if (userHome.isNotBlank()) {
+                val piCacheRoot = runCatching {
+                    Path.of(userHome, ".cache", "pi-agent").toAbsolutePath().normalize()
+                }.getOrNull()
+                if (piCacheRoot != null && candidate.startsWith(piCacheRoot)) {
+                    return candidate
+                }
+            }
+            return null
+        }
 
         fun parse(raw: String): PiStatus? {
             if (raw.isBlank() || raw.length > 8192) return null

@@ -2,30 +2,37 @@ package ie.sumoward.agentmultiview.git
 
 import ie.sumoward.agentmultiview.config.AgentMultiViewConfig
 import ie.sumoward.agentmultiview.config.WorktreeConfig
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * Lightweight, zero-dependency Git helper for per-quadrant branch badges,
- * isolated worktree creation, and instant IDE diff glances.
+ * Zero-dependency Git helper for per-quadrant branch badges, isolated worktree
+ * creation, and instant IDE diff glances with non-blocking stream draining and
+ * strict path/branch sanitization.
  */
 object GitWorktreeHelper {
 
     fun currentBranch(dir: Path): String? {
         if (!Files.isDirectory(dir)) return null
-        val out = runGit(dir, "rev-parse", "--abbrev-ref", "HEAD") ?: return null
-        return out.trim().takeIf { it.isNotEmpty() }
+        val res = runGit(dir, timeoutSeconds = 3, "rev-parse", "--abbrev-ref", "HEAD") ?: return null
+        return if (res.exitCode == 0) res.stdout.trim().takeIf { it.isNotEmpty() } else null
     }
 
     fun diffSummary(dir: Path): String {
         if (!Files.isDirectory(dir)) return ""
-        return runGit(dir, "status", "--short")?.trim().orEmpty()
+        val res = runGit(dir, timeoutSeconds = 3, "status", "--short") ?: return ""
+        return if (res.exitCode == 0) res.stdout.trim() else ""
     }
 
     fun unifiedDiff(dir: Path): String {
         if (!Files.isDirectory(dir)) return ""
-        val tracked = runGit(dir, "diff", "HEAD") ?: runGit(dir, "diff").orEmpty()
+        val trackedRes = runGit(dir, timeoutSeconds = 5, "diff", "HEAD")
+            ?.takeIf { it.exitCode == 0 }
+            ?: runGit(dir, timeoutSeconds = 5, "diff")
+        val tracked = trackedRes?.takeIf { it.exitCode == 0 }?.stdout.orEmpty()
         val status = diffSummary(dir)
         return buildString {
             if (status.isNotBlank()) {
@@ -47,46 +54,55 @@ object GitWorktreeHelper {
         label: String,
         config: WorktreeConfig
     ): Result<Pair<Path, String>> {
-        val repoName = slugify(repoDir.fileName?.toString().orEmpty()).ifBlank { "repo" }
+        if (!Files.isDirectory(repoDir)) {
+            return Result.failure(IllegalArgumentException("Repository directory does not exist: $repoDir"))
+        }
+        val normalizedRepo = repoDir.toAbsolutePath().normalize()
+        val repoName = slugify(normalizedRepo.fileName?.toString().orEmpty()).ifBlank { "repo" }
         val slug = slugify(label).ifBlank { "idea-$paneId" }
         val prefix = AgentMultiViewConfig.sanitizeBranchPrefix(config.branchPrefix)
         val branch = "$prefix/q$paneId-$slug"
         if (!isValidBranchName(branch)) {
             return Result.failure(IllegalArgumentException("Invalid branch name: $branch"))
         }
+
         val dirName = AgentMultiViewConfig.sanitizeSiblingPattern(config.siblingDirPattern)
             .replace("{repo}", repoName)
             .replace("{id}", paneId.toString())
             .replace("{slug}", slug)
-            .replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.')
+            .replace(Regex("[^A-Za-z0-9._-]+"), "-")
+            .trim('-', '.')
         if (dirName.isBlank() || dirName == "." || dirName == "..") {
             return Result.failure(IllegalArgumentException("Invalid worktree directory pattern"))
         }
-        val parent = repoDir.parent ?: return Result.failure(IllegalStateException("No parent directory for $repoDir"))
+
+        val parent = normalizedRepo.parent
+            ?: return Result.failure(IllegalStateException("No parent directory for $normalizedRepo"))
         val targetPath = parent.resolve(dirName).normalize()
         // Defence in depth: target must be a direct sibling, never traversal.
-        if (targetPath.parent != parent.normalize() || targetPath == repoDir.normalize()) {
+        if (targetPath.parent != parent || targetPath == normalizedRepo) {
             return Result.failure(IllegalArgumentException("Worktree path escapes sibling directory: $targetPath"))
         }
 
-        if (Files.exists(targetPath)) {
+        if (Files.isDirectory(targetPath)) {
             return Result.success(targetPath to (currentBranch(targetPath) ?: branch))
         }
 
-        val pb = ProcessBuilder("git", "-C", repoDir.toString(), "worktree", "add", "-b", branch, "--", targetPath.toString())
-            .redirectErrorStream(true)
-        return try {
-            val proc = pb.start()
-            val output = proc.inputStream.bufferedReader().readText().trim()
-            val finished = proc.waitFor(15, TimeUnit.SECONDS)
-            if (!finished) proc.destroyForcibly()
-            if (finished && proc.exitValue() == 0) {
-                Result.success(targetPath to branch)
-            } else {
-                Result.failure(IllegalStateException(output.ifBlank { "git worktree add failed" }))
-            }
-        } catch (t: Throwable) {
-            Result.failure(t)
+        // Reuse existing branch if a previous worktree directory was removed
+        val branchExists = runGit(normalizedRepo, 3, "show-ref", "--verify", "--quiet", "refs/heads/$branch")
+            ?.exitCode == 0
+
+        val addRes = if (branchExists) {
+            runGit(normalizedRepo, 15, "worktree", "add", "--", targetPath.toString(), branch)
+        } else {
+            runGit(normalizedRepo, 15, "worktree", "add", "-b", branch, "--", targetPath.toString())
+        } ?: return Result.failure(IllegalStateException("Timed out running git worktree add"))
+
+        return if (addRes.exitCode == 0) {
+            Result.success(targetPath to branch)
+        } else {
+            val detail = (addRes.stderr.ifBlank { addRes.stdout }).trim().ifBlank { "git worktree add failed" }
+            Result.failure(IllegalStateException(detail))
         }
     }
 
@@ -101,15 +117,33 @@ object GitWorktreeHelper {
             .trim('-')
             .take(28)
 
-    private fun runGit(dir: Path, vararg args: String): String? {
+    private data class GitResult(val exitCode: Int, val stdout: String, val stderr: String)
+
+    private fun runGit(dir: Path, timeoutSeconds: Long, vararg args: String): GitResult? {
+        var proc: Process? = null
         return try {
             val cmd = listOf("git", "-C", dir.toString()) + args
-            val proc = ProcessBuilder(cmd).redirectErrorStream(false).start()
-            val out = proc.inputStream.bufferedReader().readText()
-            val ok = proc.waitFor(3, TimeUnit.SECONDS)
-            if (!ok) proc.destroyForcibly()
-            if (ok && proc.exitValue() == 0) out else null
+            val started = ProcessBuilder(cmd).start()
+            proc = started
+            started.outputStream.close()
+
+            val outFuture = CompletableFuture.supplyAsync {
+                runCatching { started.inputStream.readBytes().toString(StandardCharsets.UTF_8) }.getOrDefault("")
+            }
+            val errFuture = CompletableFuture.supplyAsync {
+                runCatching { started.errorStream.readBytes().toString(StandardCharsets.UTF_8) }.getOrDefault("")
+            }
+
+            val ok = started.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            if (!ok) {
+                started.destroyForcibly()
+                return null
+            }
+            val stdout = runCatching { outFuture.get(1, TimeUnit.SECONDS) }.getOrDefault("")
+            val stderr = runCatching { errFuture.get(1, TimeUnit.SECONDS) }.getOrDefault("")
+            GitResult(started.exitValue(), stdout, stderr)
         } catch (_: Throwable) {
+            proc?.destroyForcibly()
             null
         }
     }

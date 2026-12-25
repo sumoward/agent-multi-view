@@ -6,10 +6,22 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.ui.MessageType
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.ui.popup.Balloon
+import com.intellij.openapi.ui.popup.JBPopupFactory
+import com.intellij.openapi.ui.popup.PopupStep
+import com.intellij.openapi.ui.popup.util.BaseListPopupStep
 import com.intellij.openapi.util.Disposer
+import com.intellij.terminal.JBTerminalPanel
+import com.intellij.terminal.JBTerminalSystemSettingsProviderBase
 import com.intellij.testFramework.LightVirtualFile
 import com.intellij.ui.JBColor
+import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
+import com.jediterm.terminal.model.StyleState
+import com.jediterm.terminal.model.TerminalTextBuffer
+import com.jediterm.terminal.ui.settings.SettingsProvider
 import ie.sumoward.agentmultiview.config.AgentMultiViewConfig
 import ie.sumoward.agentmultiview.config.AttentionConfig
 import ie.sumoward.agentmultiview.config.DefaultsConfig
@@ -18,6 +30,7 @@ import ie.sumoward.agentmultiview.config.PiStatus
 import ie.sumoward.agentmultiview.config.ProviderSpec
 import ie.sumoward.agentmultiview.config.TrustGate
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
+import ie.sumoward.agentmultiview.util.TerminalPromptScanner
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
 import org.jetbrains.plugins.terminal.ShellTerminalWidget
 import java.awt.BorderLayout
@@ -31,9 +44,13 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.BorderFactory
 import javax.swing.Icon
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.SwingConstants
@@ -43,17 +60,19 @@ import javax.swing.Timer
  * Single quadrant pane styled with native JetBrains New UI / Darcula / Light tokens.
  *
  * Features:
- * - Automatic approval/permission prompt detection (configurable regexes in agent-multi-view.json)
- * - Inline 1-click Quick Approval bar (Approve y / Deny n) with JetBrains Banner.WARNING tint
- * - Per-quadrant Git branch badge, 1-click isolated Git worktree creation, and IDE Diff Glance
- * - Live per-quadrant font sizing without restarting the running agent
+ * - Lazy PTY terminal initialization (spawns only when the quadrant becomes active)
+ * - Instantaneous terminal bell (`\a`) attention hook + active-line prompt scanner with auto-clear
+ * - Off-EDT Pi status-file (`PiStatus`) & Git branch polling with path confinement
+ * - Full `TrustGate` enforcement for both `autoStart` and custom/overridden provider commands
+ * - Native JetBrains provider/action popup menu, inline double-click idea rename & header zoom
  */
 class QuadrantPaneComponent(
     private val project: Project,
     val paneId: Int,
     initialConfig: AgentMultiViewConfig,
     private val onFocusRequested: (Int) -> Unit,
-    private val onSwitchProvider: (Int) -> Unit,
+    private val onSelectProvider: (Int, String) -> Unit,
+    private val onRenameLabel: (Int, String) -> Unit,
     private val onFontDelta: (Int, Int) -> Unit,
     private val onToggleZoom: (Int) -> Unit,
     private val onAttentionChanged: () -> Unit,
@@ -61,6 +80,7 @@ class QuadrantPaneComponent(
 ) : JPanel(BorderLayout()), Disposable {
 
     private val logger = Logger.getInstance(QuadrantPaneComponent::class.java)
+    private val disposed = AtomicBoolean(false)
 
     private val fontSettings = QuadrantFontSettingsProvider(
         initialSize = initialConfig.effectiveFontSize(paneId),
@@ -97,15 +117,23 @@ class QuadrantPaneComponent(
     private var lastScannedTail: String = ""
     private var gitBranch: String? = null
     private var piStatus: PiStatus? = null
+    private var hasPiStatusOverride = false
     private var autoStartBlocked: Boolean = false
+    private var bgTickCount = 0
 
+    @Volatile
     private var currentConfig: AgentMultiViewConfig = initialConfig
+
+    @Volatile
     private var currentPaneConfig: PaneConfig = initialConfig.panes.first { it.id == paneId }
     private var currentProviderSpec: ProviderSpec = initialConfig.providerFor(paneId)
     private var currentFontSize: Int = initialConfig.effectiveFontSize(paneId)
     private var activeWorkingDir: String = ""
 
-    private val pollTimer = Timer(800) { scanTerminalForApprovalPrompt() }
+    private val edtBufferTimer = Timer(800) { scanTerminalBufferOnEdt() }
+    private val bgPoller = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "AgentMultiView-Q$paneId-Poll").apply { isDaemon = true }
+    }
 
     init {
         isOpaque = true
@@ -116,10 +144,10 @@ class QuadrantPaneComponent(
         add(buildBottomStack(), BorderLayout.SOUTH)
 
         applyConfig(initialConfig)
-        spawnTerminal()
-        refreshGitBranchAsync()
         refreshTheme()
-        pollTimer.start()
+
+        edtBufferTimer.start()
+        bgPoller.scheduleWithFixedDelay({ pollFilesOffEdt() }, 400L, 1000L, TimeUnit.MILLISECONDS)
     }
 
     private fun buildHeader(): JPanel {
@@ -128,16 +156,25 @@ class QuadrantPaneComponent(
         val left = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply { isOpaque = false }
         statusDot.font = JetBrainsUiTokens.uiSmallFont()
         titleLabel.font = JetBrainsUiTokens.uiLabelFont(bold = true)
+        titleLabel.cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+        titleLabel.toolTipText = "Double-click to rename idea label"
+        titleLabel.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                onFocusRequested(paneId)
+                if (e.clickCount == 2) {
+                    promptRenameLabel()
+                }
+            }
+        })
 
         left.add(badgeLabel)
         left.add(statusDot)
         left.add(titleLabel)
 
         val right = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(2), 0)).apply { isOpaque = false }
-        providerBtn.toolTipText = "Cycle agent provider (Copilot default / Claude / Pi / Herdr)"
         providerBtn.addActionListener {
             onFocusRequested(paneId)
-            onSwitchProvider(paneId)
+            showProviderAndPaneMenu(providerBtn)
         }
 
         launchBtn.toolTipText = "Launch selected agent command in Q$paneId"
@@ -185,6 +222,12 @@ class QuadrantPaneComponent(
             override fun mousePressed(e: MouseEvent) {
                 focusTerminal()
             }
+
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount == 2) {
+                    onToggleZoom(paneId)
+                }
+            }
         })
 
         return headerPanel
@@ -195,11 +238,11 @@ class QuadrantPaneComponent(
         approvalBar.isVisible = false
         approvalPromptLabel.font = JetBrainsUiTokens.consoleMonoFont(11)
 
-        approveBtn.toolTipText = "Send 'y' + Enter to Q$paneId (Alt+Y)"
-        approveBtn.addActionListener { sendQuickReply("y") }
+        approveBtn.toolTipText = "Approve waiting prompt or review trust (Alt+Y)"
+        approveBtn.addActionListener { handleApproveAction() }
 
-        denyBtn.toolTipText = "Send 'n' + Enter to Q$paneId"
-        denyBtn.addActionListener { sendQuickReply("n") }
+        denyBtn.toolTipText = "Deny waiting prompt or dismiss blocked auto-start"
+        denyBtn.addActionListener { handleDenyAction() }
 
         val actions = JPanel(FlowLayout(FlowLayout.RIGHT, JBUI.scale(4), 0)).apply { isOpaque = false }
         actions.add(approveBtn)
@@ -219,6 +262,26 @@ class QuadrantPaneComponent(
         return bottomStack
     }
 
+    fun ensureTerminalSpawned() {
+        if (terminalWidget == null && !disposed.get() && !project.isDisposed) {
+            spawnTerminal()
+        }
+    }
+
+    fun restartTerminal() {
+        if (disposed.get() || project.isDisposed) return
+        clearAttention()
+        spawnTerminal()
+    }
+
+    fun clearTerminalBuffer() {
+        runCatching { terminalWidget?.terminalPanel?.clearBuffer() }
+        lastScannedTail = ""
+        if (!autoStartBlocked) {
+            clearAttention()
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun spawnTerminal() {
         terminalHost.removeAll()
@@ -231,7 +294,31 @@ class QuadrantPaneComponent(
             val runner = object : LocalTerminalDirectRunner(project) {
                 fun openConnector(dir: String) = createTtyConnector(createProcess(dir))
             }
-            val widget = ShellTerminalWidget(project, fontSettings, this)
+            val widget = object : ShellTerminalWidget(project, fontSettings, this) {
+                override fun createTerminalPanel(
+                    settingsProvider: SettingsProvider,
+                    styleState: StyleState,
+                    textBuffer: TerminalTextBuffer
+                ): JBTerminalPanel {
+                    return object : JBTerminalPanel(
+                        settingsProvider as JBTerminalSystemSettingsProviderBase,
+                        textBuffer,
+                        styleState
+                    ) {
+                        override fun beep() {
+                            super.beep()
+                            val att = currentConfig.attention
+                            if (att.enabled && att.bellTriggersAttention && !isFocusedPane) {
+                                runOnEdtIfAlive {
+                                    if (!isFocusedPane && !needsAttention) {
+                                        markAttention("Terminal bell — agent awaiting input")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             val connector = runner.openConnector(workingDir)
             widget.start(connector)
 
@@ -247,12 +334,12 @@ class QuadrantPaneComponent(
             terminalHost.repaint()
 
             if (currentPaneConfig.autoStart) {
-                if (TrustGate.isTrusted(project, currentConfig)) {
+                if (TrustGate.isPaneTrusted(project, currentConfig, paneId)) {
                     launchSelectedAgent()
                 } else {
-                    // Never execute repo-supplied commands without explicit trust.
                     autoStartBlocked = true
-                    markAttention("Auto-start blocked — click Launch to review & trust")
+                    updateApprovalButtons()
+                    markAttention("Auto-start blocked — click Review & Trust to run")
                 }
             }
         } catch (t: Throwable) {
@@ -269,70 +356,163 @@ class QuadrantPaneComponent(
         }
     }
 
-    private fun scanTerminalForApprovalPrompt() {
-        if (pollPiStatusFile()) return
+    private fun scanTerminalBufferOnEdt() {
+        if (disposed.get() || project.isDisposed || hasPiStatusOverride) return
         val attention: AttentionConfig = currentConfig.attention
-        if (!attention.enabled) return
         val widget = terminalWidget ?: return
-        val tail = readRecentTerminalLines(widget, maxLines = 4)
-        if (tail.isBlank() || tail == lastScannedTail) return
-        lastScannedTail = tail
+        val lines = readRecentTerminalLines(widget, maxLines = 4)
+        val joined = lines.joinToString("\n")
+        if (joined == lastScannedTail) return
+        lastScannedTail = joined
 
-        val matched = tail.lines().lastOrNull { attention.matchesApprovalPrompt(it) }
-        if (matched != null) {
-            markAttention(matched.trim().take(90))
+        when (val outcome = TerminalPromptScanner.evaluate(lines, attention, needsAttention && !autoStartBlocked)) {
+            is TerminalPromptScanner.ScanOutcome.NeedsApproval -> {
+                if (!autoStartBlocked) {
+                    updateApprovalButtons()
+                    markAttention(outcome.promptLine)
+                }
+            }
+            is TerminalPromptScanner.ScanOutcome.Clear -> {
+                if (!autoStartBlocked) {
+                    clearAttention()
+                }
+            }
+            is TerminalPromptScanner.ScanOutcome.Unchanged -> Unit
         }
     }
 
-    private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): String {
+    private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String> {
         return try {
             val buffer = widget.terminalTextBuffer
             val screenLines = buffer.screenLinesCount
             val start = (screenLines - maxLines).coerceAtLeast(0)
-            buildString {
+            buildList {
                 for (row in start until screenLines) {
                     val line = buffer.getLine(row).text.trimEnd()
                     if (line.isNotEmpty()) {
-                        appendLine(line)
+                        add(line)
                     }
                 }
-            }.trim()
+            }
         } catch (_: Throwable) {
-            ""
+            emptyList()
         }
     }
 
-    /** Status-file contract wins over regex scraping. Returns true if a status file exists. */
-    private fun pollPiStatusFile(): Boolean {
-        val rel = currentPaneConfig.statusFile ?: PiStatus.defaultStatusFile(paneId)
-        val base = project.basePath ?: return false
-        val path = if (Path.of(rel).isAbsolute) Path.of(rel) else Path.of(base, rel).normalize()
-        if (!Files.isRegularFile(path)) return false
-        val status = runCatching { PiStatus.parse(Files.readString(path)) }.getOrNull() ?: return false
-        val changed = status != piStatus
-        piStatus = status
-        when {
-            status.isWaiting -> markAttention(status.prompt ?: "Waiting for approval")
-            status.isFinished -> { clearAttention(); if (changed) updateFooterText() }
-            else -> if (!autoStartBlocked) clearAttention()
+    /**
+     * Runs entirely off the Swing EDT so filesystem reads and `git rev-parse` never block UI rendering.
+     */
+    private fun pollFilesOffEdt() {
+        if (disposed.get() || project.isDisposed) return
+        val pane = currentPaneConfig
+        val statusPath = PiStatus.resolveSafeStatusPath(project.basePath, pane.statusFile, paneId)
+        val parsedStatus = if (statusPath != null && Files.isRegularFile(statusPath)) {
+            runCatching { PiStatus.parse(Files.readString(statusPath)) }.getOrNull()
+        } else {
+            null
         }
-        if (changed) updateFooterText()
-        return true
+
+        bgTickCount = (bgTickCount + 1) % 8
+        val refreshedBranch = if (bgTickCount == 1) {
+            val dir = Path.of(resolveWorkingDir(pane.cwd))
+            GitWorktreeHelper.currentBranch(dir)
+        } else {
+            null
+        }
+        val didCheckBranch = bgTickCount == 1
+
+        runOnEdtIfAlive {
+            var footerDirty = false
+            if (parsedStatus != null) {
+                hasPiStatusOverride = true
+                if (parsedStatus != piStatus) {
+                    piStatus = parsedStatus
+                    footerDirty = true
+                }
+                when {
+                    parsedStatus.isWaiting -> {
+                        if (!autoStartBlocked) {
+                            updateApprovalButtons()
+                            markAttention(parsedStatus.prompt ?: "Waiting for approval")
+                        }
+                    }
+                    parsedStatus.isFinished -> {
+                        if (!autoStartBlocked) clearAttention()
+                    }
+                    else -> {
+                        if (!autoStartBlocked) clearAttention()
+                    }
+                }
+            } else if (hasPiStatusOverride) {
+                hasPiStatusOverride = false
+                piStatus = null
+                footerDirty = true
+                if (!autoStartBlocked) clearAttention()
+            }
+
+            if (didCheckBranch && refreshedBranch != gitBranch) {
+                gitBranch = refreshedBranch
+                footerDirty = true
+            }
+            if (footerDirty) {
+                updateFooterText()
+            }
+        }
+    }
+
+    fun handleApproveAction() {
+        if (autoStartBlocked) {
+            launchSelectedAgent()
+        } else {
+            sendQuickReply("y")
+        }
+    }
+
+    private fun handleDenyAction() {
+        if (autoStartBlocked) {
+            autoStartBlocked = false
+            updateApprovalButtons()
+            clearAttention()
+        } else {
+            sendQuickReply("n")
+        }
     }
 
     fun sendQuickReply(reply: String) {
+        ensureTerminalSpawned()
         try {
             terminalWidget?.ttyConnector?.write("$reply\n")
-            clearAttention()
+            if (!autoStartBlocked) {
+                clearAttention()
+            }
         } catch (t: Throwable) {
             logger.warn("Failed to send quick reply '$reply' to Q$paneId", t)
         }
     }
 
+    fun sendCommandOrPrompt(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        ensureTerminalSpawned()
+        try {
+            val widget = terminalWidget ?: return
+            if (runCatching { widget.hasRunningCommands() }.getOrDefault(false)) {
+                widget.ttyConnector?.write("$trimmed\n")
+            } else {
+                widget.executeCommand(trimmed)
+            }
+        } catch (t: Throwable) {
+            logger.warn("Failed to send command to Q$paneId", t)
+        }
+    }
+
     fun launchSelectedAgent() {
-        // Manual launch of an auto-start pane doubles as the trust prompt.
-        if (autoStartBlocked && !TrustGate.requestTrust(project, currentConfig)) return
+        if (!TrustGate.isPaneTrusted(project, currentConfig, paneId)) {
+            if (!TrustGate.requestTrust(project, currentConfig)) return
+        }
         autoStartBlocked = false
+        updateApprovalButtons()
+        ensureTerminalSpawned()
         val cmd = currentProviderSpec.commandLine()
         if (cmd.isBlank()) return
         try {
@@ -343,19 +523,89 @@ class QuadrantPaneComponent(
         }
     }
 
+    private fun showProviderAndPaneMenu(anchor: JComponent) {
+        val providers = currentConfig.defaults.providers
+        val items = mutableListOf<PaneMenuAction>()
+        providers.forEach { (key, spec) ->
+            val modifiedSuffix = if (DefaultsConfig.defaultProviders().containsKey(key) &&
+                !DefaultsConfig.isBuiltInUnmodified(key, spec)
+            ) " (custom cmd)" else ""
+            items += PaneMenuAction.SelectProvider(
+                key = key,
+                title = "${spec.label}$modifiedSuffix  —  ${spec.commandLine()}",
+                selected = key == currentPaneConfig.provider
+            )
+        }
+        items += PaneMenuAction.RenameIdea
+        items += PaneMenuAction.IsolateWorktree
+        items += PaneMenuAction.DiffGlance
+        items += PaneMenuAction.ClearBuffer
+        items += PaneMenuAction.RestartShell
+
+        val step = object : BaseListPopupStep<PaneMenuAction>("Q$paneId · ${currentPaneConfig.label}", items) {
+            override fun getTextFor(value: PaneMenuAction): String = value.title
+
+            override fun getIconFor(value: PaneMenuAction): Icon? = when (value) {
+                is PaneMenuAction.SelectProvider -> if (value.selected) AllIcons.Actions.Checked else AllIcons.Nodes.Console
+                PaneMenuAction.RenameIdea -> AllIcons.Actions.Edit
+                PaneMenuAction.IsolateWorktree -> AllIcons.Vcs.Branch
+                PaneMenuAction.DiffGlance -> AllIcons.Actions.Diff
+                PaneMenuAction.ClearBuffer -> AllIcons.Actions.GC
+                PaneMenuAction.RestartShell -> AllIcons.Actions.Restart
+            }
+
+            override fun isSpeedSearchEnabled(): Boolean = true
+
+            override fun onChosen(selectedValue: PaneMenuAction, finalChoice: Boolean): PopupStep<*>? {
+                ApplicationManager.getApplication().invokeLater {
+                    if (disposed.get() || project.isDisposed) return@invokeLater
+                    when (selectedValue) {
+                        is PaneMenuAction.SelectProvider -> onSelectProvider(paneId, selectedValue.key)
+                        PaneMenuAction.RenameIdea -> promptRenameLabel()
+                        PaneMenuAction.IsolateWorktree -> isolateIntoWorktree()
+                        PaneMenuAction.DiffGlance -> openDiffGlance()
+                        PaneMenuAction.ClearBuffer -> clearTerminalBuffer()
+                        PaneMenuAction.RestartShell -> restartTerminal()
+                    }
+                }
+                return FINAL_CHOICE
+            }
+        }
+
+        JBPopupFactory.getInstance()
+            .createListPopup(step)
+            .showUnderneathOf(anchor)
+    }
+
+    private fun promptRenameLabel() {
+        val next = Messages.showInputDialog(
+            project,
+            "Idea / task label for Quadrant $paneId (saved to .idea/agent-multi-view.json):",
+            "Rename Quadrant $paneId",
+            null,
+            currentPaneConfig.label,
+            null
+        )?.trim()
+        if (!next.isNullOrBlank() && next != currentPaneConfig.label) {
+            onRenameLabel(paneId, next)
+        }
+    }
+
     private fun isolateIntoWorktree() {
         val basePath = project.basePath?.let { Path.of(it) } ?: return
         val worktreeCfg = currentConfig.worktree
         val label = currentPaneConfig.label
         ApplicationManager.getApplication().executeOnPooledThread {
             val result = GitWorktreeHelper.createIsolatedWorktree(basePath, paneId, label, worktreeCfg)
-            ApplicationManager.getApplication().invokeLater {
+            runOnEdtIfAlive {
                 result.onSuccess { (wtPath, branch) ->
                     gitBranch = branch
                     onWorktreeCreated(paneId, wtPath)
                     updateFooterText()
+                    showHeaderBalloon("Isolated Q$paneId in worktree <b>${wtPath.fileName}</b> (<code>$branch</code>)", MessageType.INFO)
                 }.onFailure { err ->
                     logger.warn("Worktree creation failed for Q$paneId", err)
+                    showHeaderBalloon("Worktree failed: ${err.message ?: "check Git repository status"}", MessageType.WARNING)
                 }
             }
         }
@@ -366,7 +616,7 @@ class QuadrantPaneComponent(
         ApplicationManager.getApplication().executeOnPooledThread {
             val branch = GitWorktreeHelper.currentBranch(dir) ?: "working-tree"
             val diff = GitWorktreeHelper.unifiedDiff(dir)
-            ApplicationManager.getApplication().invokeLater {
+            runOnEdtIfAlive {
                 val safeBranch = GitWorktreeHelper.slugify(branch).ifBlank { "diff" }
                 val vFile = LightVirtualFile("Q$paneId-$safeBranch.diff", diff)
                 FileEditorManager.getInstance(project).openFile(vFile, true)
@@ -378,7 +628,7 @@ class QuadrantPaneComponent(
         val dir = Path.of(resolveWorkingDir(currentPaneConfig.cwd))
         ApplicationManager.getApplication().executeOnPooledThread {
             val branch = GitWorktreeHelper.currentBranch(dir)
-            ApplicationManager.getApplication().invokeLater {
+            runOnEdtIfAlive {
                 gitBranch = branch
                 updateFooterText()
             }
@@ -391,6 +641,7 @@ class QuadrantPaneComponent(
         val provider = config.providerFor(paneId)
         val effFont = config.effectiveFontSize(paneId)
         val isZoomed = config.window.zoomedPane == paneId
+        val shouldBeSpawned = paneId <= config.layout.activeCount || isZoomed
 
         val newWorkingDir = resolveWorkingDir(pane.cwd)
         val cwdChanged = activeWorkingDir.isNotEmpty() && newWorkingDir != activeWorkingDir
@@ -399,21 +650,33 @@ class QuadrantPaneComponent(
         currentProviderSpec = provider
 
         titleLabel.text = pane.label
-        providerBtn.text = shortProviderName(pane.provider, provider)
+        providerBtn.text = "${shortProviderName(pane.provider, provider)} ▾"
         zoomBtn.icon = if (isZoomed) AllIcons.General.ActualZoom else AllIcons.General.FitContent
+
+        if (shouldBeSpawned && terminalWidget == null) {
+            spawnTerminal()
+            refreshGitBranchAsync()
+        }
 
         if (effFont != currentFontSize || fontSettings.customFontFamily != config.font.family) {
             currentFontSize = effFont
             fontSettings.customFontSize = effFont.toFloat()
             fontSettings.customFontFamily = config.font.family
-            terminalWidget?.terminalPanel?.fontChanged()
+            terminalWidget?.let { widget ->
+                runCatching { widget.setFontSize(JBUI.scaleFontSize(effFont.toFloat()).toFloat()) }
+                widget.terminalPanel.fontChanged()
+            }
         }
 
         if (cwdChanged) {
             activeWorkingDir = newWorkingDir
-            try {
-                terminalWidget?.executeCommand("cd " + ProviderSpec.shellQuote(newWorkingDir))
-            } catch (_: Throwable) {
+            val targetPath = runCatching { Path.of(newWorkingDir) }.getOrNull()
+            val widget = terminalWidget
+            val shellIdle = widget != null && !runCatching { widget.hasRunningCommands() }.getOrDefault(false)
+            if (widget != null && shellIdle && targetPath != null && Files.isDirectory(targetPath)) {
+                ProviderSpec.safeCdCommand(targetPath.toString())?.let { cdCmd ->
+                    runCatching { widget.executeCommand(cdCmd) }
+                }
             }
             refreshGitBranchAsync()
         }
@@ -422,22 +685,27 @@ class QuadrantPaneComponent(
         refreshTheme()
     }
 
+    private fun updateApprovalButtons() {
+        if (autoStartBlocked) {
+            approveBtn.text = "Review & Trust…"
+            denyBtn.text = "Skip"
+        } else {
+            approveBtn.text = "Approve (y)"
+            denyBtn.text = "Deny (n)"
+        }
+    }
+
     private fun updateFooterText() {
         val branchPart = gitBranch?.let { "⎇ $it  ·  " } ?: ""
         footerLeftLabel.text = "$branchPart${currentProviderSpec.commandLine()}  ·  ${currentPaneConfig.cwd}"
         val statusPart = piStatus?.footerSuffix()?.takeIf { it.isNotBlank() }?.let { "$it  ·  " } ?: ""
         footerRightLabel.text = "$statusPart${currentFontSize}pt"
-        providerBtn.toolTipText = "Provider: ${currentProviderSpec.label} — ${currentProviderSpec.commandLine()} (click to cycle)"
+        providerBtn.toolTipText = "Provider: ${currentProviderSpec.label} — ${currentProviderSpec.commandLine()} (click for menu)"
     }
 
     fun setFocusedState(focused: Boolean) {
         isFocusedPane = focused
-        if (focused && needsAttention) {
-            // Keep approval bar visible if an active prompt is waiting, but clear border flash once user interacts
-            refreshTheme()
-        } else {
-            refreshTheme()
-        }
+        refreshTheme()
     }
 
     fun markAttention(promptText: String = "Approval required") {
@@ -464,6 +732,7 @@ class QuadrantPaneComponent(
     fun isAwaitingAttention(): Boolean = needsAttention
 
     fun focusTerminal() {
+        ensureTerminalSpawned()
         onFocusRequested(paneId)
         terminalWidget?.requestFocusInWindow()
     }
@@ -471,6 +740,12 @@ class QuadrantPaneComponent(
     fun refreshTheme() {
         background = JetBrainsUiTokens.toolWindowBg
         terminalHost.background = JetBrainsUiTokens.toolWindowBg
+
+        statusDot.font = JetBrainsUiTokens.uiSmallFont()
+        titleLabel.font = JetBrainsUiTokens.uiLabelFont(bold = true)
+        approvalPromptLabel.font = JetBrainsUiTokens.consoleMonoFont(11)
+        footerLeftLabel.font = JetBrainsUiTokens.consoleMonoFont(11)
+        footerRightLabel.font = JetBrainsUiTokens.consoleMonoFont(11)
 
         val borderColor = when {
             needsAttention -> JetBrainsUiTokens.warningAccent
@@ -524,6 +799,28 @@ class QuadrantPaneComponent(
         repaint()
     }
 
+    private fun showHeaderBalloon(html: String, type: MessageType) {
+        runCatching {
+            JBPopupFactory.getInstance()
+                .createHtmlTextBalloonBuilder(html, type, null)
+                .setFadeoutTime(3500)
+                .createBalloon()
+                .show(RelativePoint.getSouthOf(worktreeBtn), Balloon.Position.below)
+        }
+    }
+
+    private inline fun runOnEdtIfAlive(crossinline block: () -> Unit) {
+        val app = ApplicationManager.getApplication()
+        if (app == null) return
+        if (app.isDispatchThread) {
+            if (!disposed.get() && !project.isDisposed) block()
+        } else {
+            app.invokeLater {
+                if (!disposed.get() && !project.isDisposed) block()
+            }
+        }
+    }
+
     private fun resolveWorkingDir(cwd: String): String {
         val base = project.basePath ?: System.getProperty("user.home")
         if (cwd.isBlank() || cwd == ".") return base
@@ -531,18 +828,34 @@ class QuadrantPaneComponent(
         return if (candidate.isAbsolute) candidate.toString() else Path.of(base, cwd).normalize().toString()
     }
 
-    private fun shortProviderName(key: String, spec: ProviderSpec): String = when (key) {
-        DefaultsConfig.PROVIDER_COPILOT -> "Copilot"
-        DefaultsConfig.PROVIDER_CLAUDE -> "Claude"
-        DefaultsConfig.PROVIDER_PI -> "Pi Agent"
-        DefaultsConfig.PROVIDER_HERDR -> "Herdr"
-        else -> spec.label
+    private fun shortProviderName(key: String, spec: ProviderSpec): String {
+        val baseName = when (key) {
+            DefaultsConfig.PROVIDER_COPILOT -> "Copilot"
+            DefaultsConfig.PROVIDER_CLAUDE -> "Claude"
+            DefaultsConfig.PROVIDER_PI -> "Pi Agent"
+            DefaultsConfig.PROVIDER_HERDR -> "Herdr"
+            else -> spec.label
+        }
+        val modifiedBuiltIn = DefaultsConfig.defaultProviders().containsKey(key) &&
+            !DefaultsConfig.isBuiltInUnmodified(key, spec)
+        return if (modifiedBuiltIn) "$baseName*" else baseName
     }
 
     override fun dispose() {
-        pollTimer.stop()
+        disposed.set(true)
+        edtBufferTimer.stop()
+        bgPoller.shutdownNow()
         terminalWidget?.let { Disposer.dispose(it) }
         terminalWidget = null
+    }
+
+    private sealed class PaneMenuAction(val title: String) {
+        class SelectProvider(val key: String, title: String, val selected: Boolean) : PaneMenuAction(title)
+        data object RenameIdea : PaneMenuAction("Rename Idea Label…")
+        data object IsolateWorktree : PaneMenuAction("Isolate in Git Worktree")
+        data object DiffGlance : PaneMenuAction("Open Git Diff Glance")
+        data object ClearBuffer : PaneMenuAction("Clear Terminal Buffer")
+        data object RestartShell : PaneMenuAction("Restart Quadrant Shell")
     }
 }
 
@@ -556,6 +869,7 @@ internal class RoundedBadgeLabel(text: String) : JLabel(text, SwingConstants.CEN
     }
 
     override fun paintComponent(g: Graphics) {
+        font = JetBrainsUiTokens.uiSmallFont(bold = true)
         val g2 = g.create() as Graphics2D
         try {
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)

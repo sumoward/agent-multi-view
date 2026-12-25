@@ -5,14 +5,16 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VfsUtil
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardWatchEventKinds
 import java.nio.file.WatchService
 import java.util.concurrent.CopyOnWriteArrayList
@@ -25,9 +27,9 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Project-scoped service managing `.idea/agent-multi-view.json` with live hot-reload.
  *
- * Designed so AI agents (GitHub Copilot, Claude, etc.) can read and edit the JSON file
- * directly on disk and see the JetBrains Tool Window update immediately without restarting
- * running terminal sessions.
+ * Writes atomically via temp file + rename and uses [AgentMultiViewConfig.tryParseJson]
+ * on reload so transient mid-save truncations or syntax typos never reset a running
+ * layout back to factory defaults.
  */
 @Service(Service.Level.PROJECT)
 class AgentMultiViewConfigService(private val project: Project) : Disposable {
@@ -37,11 +39,13 @@ class AgentMultiViewConfigService(private val project: Project) : Disposable {
     private val currentConfig = AtomicReference(AgentMultiViewConfig.default())
     private val lastWrittenJson = AtomicReference<String?>(null)
     private val disposed = AtomicBoolean(false)
+    private val lock = Any()
 
     private val ioExecutor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "AgentMultiView-ConfigIO").apply { isDaemon = true }
     }
     private var pendingWrite: ScheduledFuture<*>? = null
+    private var pendingReload: ScheduledFuture<*>? = null
     private var watchService: WatchService? = null
     private var watchThread: Thread? = null
 
@@ -66,15 +70,19 @@ class AgentMultiViewConfigService(private val project: Project) : Disposable {
     }
 
     /**
-     * Updates in-memory configuration immediately, notifies listeners on the EDT,
-     * and persists pretty-printed JSON to `.idea/agent-multi-view.json` (debounced).
+     * Thread-safely updates in-memory configuration, notifies UI listeners on the EDT,
+     * and persists pretty-printed JSON atomically to `.idea/agent-multi-view.json` (debounced).
      */
     fun update(debounceMs: Long = 120L, transform: (AgentMultiViewConfig) -> AgentMultiViewConfig): AgentMultiViewConfig {
-        val next = transform(currentConfig.get()).normalized()
-        if (next == currentConfig.get()) return next
-        currentConfig.set(next)
+        val next: AgentMultiViewConfig
+        synchronized(lock) {
+            val prev = currentConfig.get()
+            next = transform(prev).normalized()
+            if (next == prev) return next
+            currentConfig.set(next)
+            scheduleWriteToDiskLocked(next, debounceMs)
+        }
         notifyListeners(next)
-        scheduleWriteToDisk(next, debounceMs)
         return next
     }
 
@@ -88,16 +96,17 @@ class AgentMultiViewConfigService(private val project: Project) : Disposable {
         val schema = schemaPath ?: return
         try {
             Files.createDirectories(cfg.parent)
-            if (!Files.exists(schema)) {
-                val schemaBytes = javaClass.getResourceAsStream("/schemas/$SCHEMA_FILENAME")?.readAllBytes()
-                if (schemaBytes != null) {
-                    Files.write(schema, schemaBytes)
+            val schemaBytes = javaClass.getResourceAsStream("/schemas/$SCHEMA_FILENAME")?.readAllBytes()
+            if (schemaBytes != null) {
+                val existing = if (Files.exists(schema)) runCatching { Files.readAllBytes(schema) }.getOrNull() else null
+                if (existing == null || !existing.contentEquals(schemaBytes)) {
+                    writeAtomically(schema, schemaBytes)
                 }
             }
             if (!Files.exists(cfg)) {
                 val json = AgentMultiViewConfig.default().toJson()
                 lastWrittenJson.set(json)
-                Files.writeString(cfg, json, StandardCharsets.UTF_8)
+                writeAtomically(cfg, json.toByteArray(StandardCharsets.UTF_8))
             }
         } catch (t: Throwable) {
             logger.warn("Could not initialize Agent Multi-View config files", t)
@@ -105,14 +114,26 @@ class AgentMultiViewConfigService(private val project: Project) : Disposable {
     }
 
     private fun loadFromDisk(notify: Boolean) {
+        if (disposed.get() || project.isDisposed) return
         val cfg = configPath ?: return
         if (!Files.exists(cfg)) return
         try {
             val raw = Files.readString(cfg, StandardCharsets.UTF_8)
             if (raw == lastWrittenJson.get()) return
-            val parsed = AgentMultiViewConfig.fromJson(raw)
-            val prev = currentConfig.getAndSet(parsed)
-            if (notify && parsed != prev) {
+            val parsed = AgentMultiViewConfig.tryParseJson(raw, base = AgentMultiViewConfig.default())
+                .getOrElse { err ->
+                    logger.debug("Ignoring incomplete or invalid $CONFIG_FILENAME on reload: ${err.message}")
+                    return
+                }
+            var changed = false
+            synchronized(lock) {
+                val prev = currentConfig.get()
+                if (parsed != prev) {
+                    currentConfig.set(parsed)
+                    changed = true
+                }
+            }
+            if (notify && changed) {
                 notifyListeners(parsed)
             }
         } catch (t: Throwable) {
@@ -120,21 +141,28 @@ class AgentMultiViewConfigService(private val project: Project) : Disposable {
         }
     }
 
-    private fun scheduleWriteToDisk(config: AgentMultiViewConfig, debounceMs: Long) {
+    private fun scheduleWriteToDiskLocked(config: AgentMultiViewConfig, debounceMs: Long) {
         val cfg = configPath ?: return
         pendingWrite?.cancel(false)
         pendingWrite = ioExecutor.schedule({
-            if (disposed.get()) return@schedule
+            if (disposed.get() || project.isDisposed) return@schedule
             try {
                 Files.createDirectories(cfg.parent)
                 val json = config.toJson()
                 lastWrittenJson.set(json)
-                Files.writeString(cfg, json, StandardCharsets.UTF_8)
-                LocalFileSystem.getInstance().refreshAndFindFileByNioFile(cfg)
+                writeAtomically(cfg, json.toByteArray(StandardCharsets.UTF_8))
+                VfsUtil.markDirtyAndRefresh(true, false, false, cfg.toFile())
             } catch (t: Throwable) {
                 logger.warn("Failed to write $cfg", t)
             }
         }, debounceMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun scheduleReloadDebounced(delayMs: Long) {
+        synchronized(lock) {
+            pendingReload?.cancel(false)
+            pendingReload = ioExecutor.schedule({ loadFromDisk(notify = true) }, delayMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun subscribeToVfsChanges() {
@@ -145,7 +173,7 @@ class AgentMultiViewConfigService(private val project: Project) : Disposable {
                     val target = configPath?.toString()?.replace('\\', '/') ?: return
                     val touched = events.any { it.path.replace('\\', '/') == target }
                     if (touched) {
-                        ioExecutor.schedule({ loadFromDisk(notify = true) }, 60, TimeUnit.MILLISECONDS)
+                        scheduleReloadDebounced(75L)
                     }
                 }
             }
@@ -179,7 +207,7 @@ class AgentMultiViewConfigService(private val project: Project) : Disposable {
                     }
                     key.reset()
                     if (configChanged && !disposed.get()) {
-                        ioExecutor.schedule({ loadFromDisk(notify = true) }, 80, TimeUnit.MILLISECONDS)
+                        scheduleReloadDebounced(90L)
                     }
                 }
             }, "AgentMultiView-FileWatcher").apply {
@@ -195,18 +223,31 @@ class AgentMultiViewConfigService(private val project: Project) : Disposable {
         val app = ApplicationManager.getApplication()
         if (app != null && !app.isDispatchThread) {
             app.invokeLater {
-                if (!disposed.get()) {
+                if (!disposed.get() && !project.isDisposed) {
                     listeners.forEach { it(config) }
                 }
             }
-        } else {
+        } else if (!disposed.get() && !project.isDisposed) {
             listeners.forEach { it(config) }
+        }
+    }
+
+    private fun writeAtomically(target: Path, bytes: ByteArray) {
+        val tmp = target.resolveSibling("${target.fileName}.tmp")
+        Files.write(tmp, bytes)
+        try {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
     override fun dispose() {
         disposed.set(true)
-        pendingWrite?.cancel(false)
+        synchronized(lock) {
+            pendingWrite?.cancel(false)
+            pendingReload?.cancel(false)
+        }
         try {
             watchService?.close()
         } catch (_: Throwable) {

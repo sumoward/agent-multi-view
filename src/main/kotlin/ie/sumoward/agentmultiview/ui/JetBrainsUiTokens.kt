@@ -2,6 +2,7 @@ package ie.sumoward.agentmultiview.ui
 
 import com.intellij.openapi.editor.colors.EditorColorsManager
 import com.intellij.ui.JBColor
+import com.intellij.util.ui.JBFont
 import com.intellij.util.ui.JBUI
 import java.awt.Color
 import java.awt.Font
@@ -9,9 +10,9 @@ import java.awt.Font
 /**
  * JetBrains New UI / Darcula / Light theme tokens.
  *
- * All colors derive dynamically from IntelliJ Platform UIManager / JBUI.CurrentTheme
- * keys so the plugin stays native across JetBrains Dark, Darcula, Light, and custom themes,
- * and updates live when the user switches IDE themes.
+ * All colors and fonts derive dynamically from IntelliJ Platform UIManager /
+ * JBUI.CurrentTheme keys so the plugin stays native across JetBrains Dark,
+ * Darcula, Light, and custom themes, and updates live on Look & Feel switches.
  */
 object JetBrainsUiTokens {
 
@@ -61,7 +62,11 @@ object JetBrainsUiTokens {
         if (bold) JBUI.Fonts.smallFont().asBold() else JBUI.Fonts.smallFont()
 
     fun consoleMonoFont(sizePt: Int = 11): Font {
-        val family = EditorColorsManager.getInstance().globalScheme.consoleFontName
-        return Font(family, Font.PLAIN, JBUI.scale(sizePt))
+        val family = runCatching { EditorColorsManager.getInstance().globalScheme.consoleFontName }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: Font.MONOSPACED
+        val scaledPt = JBUI.scaleFontSize(sizePt.toFloat())
+        return JBFont.create(Font(family, Font.PLAIN, scaledPt), true)
     }
 }

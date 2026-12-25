@@ -1,11 +1,13 @@
 package ie.sumoward.agentmultiview.ui
 
 import com.intellij.terminal.JBTerminalSystemSettingsProviderBase
+import com.intellij.util.ui.JBFont
+import com.intellij.util.ui.JBUI
 import java.awt.Font
 
 /**
  * Per-quadrant terminal settings provider that allows live font size and family
- * updates without restarting the underlying agent PTY.
+ * updates with full JetBrains HiDPI scaling without restarting the agent PTY.
  */
 class QuadrantFontSettingsProvider(
     initialSize: Int,
@@ -18,11 +20,12 @@ class QuadrantFontSettingsProvider(
     @Volatile
     var customFontFamily: String? = initialFamily
 
-    override fun getTerminalFontSize(): Float = customFontSize
+    override fun getTerminalFontSize(): Float = JBUI.scaleFontSize(customFontSize).toFloat()
 
     override fun getTerminalFont(): Font {
         val base = super.getTerminalFont()
         val family = customFontFamily?.takeIf { it.isNotBlank() } ?: base.family
-        return Font(family, base.style, customFontSize.toInt())
+        val scaledPt = JBUI.scaleFontSize(customFontSize)
+        return JBFont.create(Font(family, base.style, scaledPt), true)
     }
 }
