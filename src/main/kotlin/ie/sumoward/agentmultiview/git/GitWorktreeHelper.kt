@@ -113,16 +113,21 @@ object GitWorktreeHelper {
     }
 
     private fun isRegisteredWorktree(repo: Path, target: Path, branch: String): Boolean {
-        val listing = runGit(repo, 3, "worktree", "list", "--porcelain", "-z")
+        val listing = runGit(repo, 3, "worktree", "list", "--porcelain")
             ?.takeIf { it.exitCode == 0 }?.stdout ?: return false
         val targetRealPath = runCatching { target.toRealPath() }.getOrNull() ?: return false
-        return listing.split("\u0000\u0000").any { record ->
-            val fields = record.split('\u0000')
-            val path = fields.firstOrNull()?.takeIf { it.startsWith("worktree ") }
-                ?.removePrefix("worktree ") ?: return@any false
-            "branch refs/heads/$branch" in fields &&
-                runCatching { Path.of(path).toRealPath() == targetRealPath }.getOrDefault(false)
+        var matchesPath = false
+        for (line in listing.lineSequence()) {
+            when {
+                line.isEmpty() -> matchesPath = false
+                line.startsWith("worktree ") -> {
+                    val path = line.removePrefix("worktree ")
+                    matchesPath = runCatching { Path.of(path).toRealPath() == targetRealPath }.getOrDefault(false)
+                }
+                matchesPath && line == "branch refs/heads/$branch" -> return true
+            }
         }
+        return false
     }
 
     internal fun isValidBranchName(branch: String): Boolean =

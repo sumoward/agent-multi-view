@@ -150,7 +150,7 @@ class SecurityHardeningTest {
 
     @Test
     fun `creates and reattaches real isolated git worktree safely`() {
-        val sandbox = Files.createTempDirectory("amv-wt-test")
+        val sandbox = Files.createTempDirectory("amv wt test é ")
         try {
             val repo = sandbox.resolve("demo-repo")
             Files.createDirectories(repo)
