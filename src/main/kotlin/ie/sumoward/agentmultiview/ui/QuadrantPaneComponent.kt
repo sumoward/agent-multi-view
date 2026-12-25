@@ -57,13 +57,22 @@ import javax.swing.JPanel
 import javax.swing.SwingConstants
 import javax.swing.Timer
 
-internal class BellAlert(private var linesAtBell: List<String>?) {
+internal class BellAlert(linesAtBell: List<String>?) {
+    private var baseline = linesAtBell?.let(::normalize)
+
     fun shouldClear(focused: Boolean = false, lines: List<String>? = null): Boolean {
         if (focused) return true
         if (lines == null) return false
-        val baseline = linesAtBell
-        if (baseline == null) linesAtBell = lines
-        return baseline != null && baseline != lines
+        val text = normalize(lines)
+        val previous = baseline
+        if (previous == null) baseline = text
+        return previous != null && previous != text
+    }
+
+    private fun normalize(lines: List<String>): String = buildString {
+        for (line in lines) {
+            for (char in line) if (!char.isWhitespace()) append(char)
+        }
     }
 }
 

@@ -137,6 +137,15 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `bell alert survives terminal reflow at and within word boundaries`() {
+        val alert = BellAlert(listOf("Agent awaiting input"))
+
+        assertFalse(alert.shouldClear(lines = listOf("Agent", "  awaiting input")))
+        assertFalse(alert.shouldClear(lines = listOf("Agent awai", "ting input")))
+        assertTrue(alert.shouldClear(lines = listOf("Agent was", " awaiting input")))
+    }
+
+    @Test
     fun `sanitizes worktree prefix and pattern against traversal and option injection`() {
         assertEquals("agent", AgentMultiViewConfig.sanitizeBranchPrefix("-rf"))
         assertEquals("team/agents", AgentMultiViewConfig.sanitizeBranchPrefix("Team//Agents!!"))
