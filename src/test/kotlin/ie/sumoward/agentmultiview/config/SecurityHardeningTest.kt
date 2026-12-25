@@ -1,6 +1,7 @@
 package ie.sumoward.agentmultiview.config
 
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
+import ie.sumoward.agentmultiview.ui.BellAlert
 import ie.sumoward.agentmultiview.util.TerminalPromptScanner
 import java.nio.file.Files
 import java.nio.file.Path
@@ -119,6 +120,20 @@ class SecurityHardeningTest {
             currentlyWaiting = false
         )
         assertEquals(TerminalPromptScanner.ScanOutcome.Unchanged, unchanged)
+    }
+
+    @Test
+    fun `bell alert clears on focus or changed output but not a failed read`() {
+        val beforeBell = listOf("Agent is running")
+        val alert = BellAlert(beforeBell)
+        assertFalse(alert.shouldClear(lines = beforeBell))
+        assertFalse(alert.shouldClear(lines = null))
+        assertTrue(alert.shouldClear(lines = listOf("Finished")))
+        assertTrue(alert.shouldClear(focused = true))
+
+        val initiallyUnreadable = BellAlert(null)
+        assertFalse(initiallyUnreadable.shouldClear(lines = emptyList()))
+        assertTrue(initiallyUnreadable.shouldClear(lines = beforeBell))
     }
 
     @Test

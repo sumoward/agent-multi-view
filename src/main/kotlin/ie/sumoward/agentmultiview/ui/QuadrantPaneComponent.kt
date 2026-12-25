@@ -57,6 +57,16 @@ import javax.swing.JPanel
 import javax.swing.SwingConstants
 import javax.swing.Timer
 
+internal class BellAlert(private var linesAtBell: List<String>?) {
+    fun shouldClear(focused: Boolean = false, lines: List<String>? = null): Boolean {
+        if (focused) return true
+        if (lines == null) return false
+        val baseline = linesAtBell
+        if (baseline == null) linesAtBell = lines
+        return baseline != null && baseline != lines
+    }
+}
+
 /**
  * Single quadrant pane styled with native JetBrains New UI / Darcula / Light tokens.
  *
@@ -115,7 +125,8 @@ class QuadrantPaneComponent(
 
     private var isFocusedPane = false
     private var needsAttention = false
-    private var bellOnly = false
+    private var bellAlert: BellAlert? = null
+    private val bellOnly: Boolean get() = bellAlert != null
     private var lastMatchedPrompt: String = ""
     private var lastScannedTail: String? = null
     private var gitBranch: String? = null
@@ -315,11 +326,15 @@ class QuadrantPaneComponent(
                             val att = currentConfig.attention
                             if (att.enabled && att.bellTriggersAttention) {
                                 runOnEdtIfAlive {
-                                    if (terminalWidget?.terminalPanel === this && !isFocusedPane &&
+                                    val activeWidget = terminalWidget
+                                    if (activeWidget != null && activeWidget.terminalPanel === this && !isFocusedPane &&
                                         !needsAttention && currentConfig.attention.enabled &&
                                         currentConfig.attention.bellTriggersAttention
                                     ) {
-                                        markAttention("Terminal bell — agent awaiting input", bell = true)
+                                        markAttention(
+                                            "Terminal bell — agent awaiting input",
+                                            BellAlert(readRecentTerminalLines(activeWidget, maxLines = 4))
+                                        )
                                     }
                                 }
                             }
@@ -379,12 +394,14 @@ class QuadrantPaneComponent(
     }
 
     private fun scanTerminalBufferOnEdt() {
-        if (disposed.get() || project.isDisposed || hasPiStatusOverride ||
-            paneId > currentConfig.layout.activeCount
+        if (disposed.get() || project.isDisposed || paneId > currentConfig.layout.activeCount ||
+            (hasPiStatusOverride && !bellOnly)
         ) return
-        val attention: AttentionConfig = currentConfig.attention
         val widget = terminalWidget ?: return
-        val lines = readRecentTerminalLines(widget, maxLines = 4)
+        val lines = readRecentTerminalLines(widget, maxLines = 4) ?: return
+        if (bellAlert?.shouldClear(lines = lines) == true) clearAttention()
+        if (hasPiStatusOverride) return
+        val attention: AttentionConfig = currentConfig.attention
         val joined = lines.joinToString("\n")
         if (joined == lastScannedTail) return
         lastScannedTail = joined
@@ -435,7 +452,7 @@ class QuadrantPaneComponent(
         widget.ttyConnector?.write("$command\n")
     }
 
-    private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String> {
+    private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String>? {
         return try {
             val buffer = widget.terminalTextBuffer
             val screenLines = buffer.screenLinesCount
@@ -449,7 +466,7 @@ class QuadrantPaneComponent(
                 }
             }
         } catch (_: Throwable) {
-            emptyList()
+            null
         }
     }
 
@@ -775,13 +792,13 @@ class QuadrantPaneComponent(
 
     fun setFocusedState(focused: Boolean) {
         isFocusedPane = focused
-        refreshTheme()
+        if (bellAlert?.shouldClear(focused = focused) == true) clearAttention() else refreshTheme()
     }
 
-    private fun markAttention(promptText: String, bell: Boolean = false) {
-        val changed = !needsAttention || lastMatchedPrompt != promptText || bellOnly != bell
+    private fun markAttention(promptText: String, bell: BellAlert? = null) {
+        val changed = !needsAttention || lastMatchedPrompt != promptText || bellOnly != (bell != null)
         needsAttention = true
-        bellOnly = bell
+        bellAlert = bell
         updateApprovalButtons()
         lastMatchedPrompt = promptText
         approvalPromptLabel.text = "⚠ $promptText"
@@ -795,7 +812,7 @@ class QuadrantPaneComponent(
     fun clearAttention() {
         if (!needsAttention) return
         needsAttention = false
-        bellOnly = false
+        bellAlert = null
         lastMatchedPrompt = ""
         approvalBar.isVisible = false
         refreshTheme()
