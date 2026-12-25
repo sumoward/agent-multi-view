@@ -252,9 +252,12 @@ class AgentMultiViewPanel(
     }
 
     fun focusQuadrant(paneId: Int) {
-        val max = configService.getConfig().layout.activeCount
-        if (paneId in 1..max) {
-            panes[paneId]?.focusTerminal()
+        val config = configService.getConfig()
+        if (paneId in 1..config.layout.activeCount) {
+            if (config.window.zoomedPane != null && config.window.zoomedPane != paneId) {
+                configService.update { it.copy(window = it.window.copy(zoomedPane = null)) }
+            }
+            panes.getValue(paneId).focusTerminal()
         }
     }
 
@@ -267,12 +270,12 @@ class AgentMultiViewPanel(
 
     fun quickApproveFocusedOrNext() {
         val focused = panes[focusedPaneId]
-        if (focused != null && focused.isAwaitingAttention()) {
+        if (focused != null && focused.hasActionableAttention()) {
             focused.handleApproveAction()
             return
         }
         val activeCount = configService.getConfig().layout.activeCount
-        val waiting = (1..activeCount).mapNotNull { panes[it] }.firstOrNull { it.isAwaitingAttention() }
+        val waiting = (1..activeCount).mapNotNull { panes[it] }.firstOrNull { it.hasActionableAttention() }
         waiting?.handleApproveAction()
     }
 

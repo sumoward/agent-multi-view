@@ -4,6 +4,7 @@ import ie.sumoward.agentmultiview.config.AgentMultiViewConfig
 import ie.sumoward.agentmultiview.config.WorktreeConfig
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -84,8 +85,13 @@ object GitWorktreeHelper {
             return Result.failure(IllegalArgumentException("Worktree path escapes sibling directory: $targetPath"))
         }
 
-        if (Files.isDirectory(targetPath)) {
-            return Result.success(targetPath to (currentBranch(targetPath) ?: branch))
+        if (Files.exists(targetPath, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isDirectory(targetPath, LinkOption.NOFOLLOW_LINKS) &&
+                isRegisteredWorktree(normalizedRepo, targetPath, branch)
+            ) {
+                return Result.success(targetPath to branch)
+            }
+            return Result.failure(IllegalStateException("Path exists but is not a registered worktree for $branch: $targetPath"))
         }
 
         // Reuse existing branch if a previous worktree directory was removed
@@ -104,6 +110,24 @@ object GitWorktreeHelper {
             val detail = (addRes.stderr.ifBlank { addRes.stdout }).trim().ifBlank { "git worktree add failed" }
             Result.failure(IllegalStateException(detail))
         }
+    }
+
+    private fun isRegisteredWorktree(repo: Path, target: Path, branch: String): Boolean {
+        val listing = runGit(repo, 3, "worktree", "list", "--porcelain")
+            ?.takeIf { it.exitCode == 0 }?.stdout ?: return false
+        val targetRealPath = runCatching { target.toRealPath() }.getOrNull() ?: return false
+        var matchesPath = false
+        for (line in listing.lineSequence()) {
+            when {
+                line.isEmpty() -> matchesPath = false
+                line.startsWith("worktree ") -> {
+                    val path = line.removePrefix("worktree ")
+                    matchesPath = runCatching { Path.of(path).toRealPath() == targetRealPath }.getOrDefault(false)
+                }
+                matchesPath && line == "branch refs/heads/$branch" -> return true
+            }
+        }
+        return false
     }
 
     internal fun isValidBranchName(branch: String): Boolean =

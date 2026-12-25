@@ -1,6 +1,7 @@
 package ie.sumoward.agentmultiview.config
 
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
+import ie.sumoward.agentmultiview.ui.BellAlert
 import ie.sumoward.agentmultiview.util.TerminalPromptScanner
 import java.nio.file.Files
 import java.nio.file.Path
@@ -122,6 +123,29 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `bell alert clears on focus or changed output but not a failed read`() {
+        val beforeBell = listOf("Agent is running")
+        val alert = BellAlert(beforeBell)
+        assertFalse(alert.shouldClear(lines = beforeBell))
+        assertFalse(alert.shouldClear(lines = null))
+        assertTrue(alert.shouldClear(lines = listOf("Finished")))
+        assertTrue(alert.shouldClear(focused = true))
+
+        val initiallyUnreadable = BellAlert(null)
+        assertFalse(initiallyUnreadable.shouldClear(lines = emptyList()))
+        assertTrue(initiallyUnreadable.shouldClear(lines = beforeBell))
+    }
+
+    @Test
+    fun `bell alert survives terminal reflow at and within word boundaries`() {
+        val alert = BellAlert(listOf("Agent awaiting input"))
+
+        assertFalse(alert.shouldClear(lines = listOf("Agent", "  awaiting input")))
+        assertFalse(alert.shouldClear(lines = listOf("Agent awai", "ting input")))
+        assertTrue(alert.shouldClear(lines = listOf("Agent was", " awaiting input")))
+    }
+
+    @Test
     fun `sanitizes worktree prefix and pattern against traversal and option injection`() {
         assertEquals("agent", AgentMultiViewConfig.sanitizeBranchPrefix("-rf"))
         assertEquals("team/agents", AgentMultiViewConfig.sanitizeBranchPrefix("Team//Agents!!"))
@@ -135,7 +159,7 @@ class SecurityHardeningTest {
 
     @Test
     fun `creates and reattaches real isolated git worktree safely`() {
-        val sandbox = Files.createTempDirectory("amv-wt-test")
+        val sandbox = Files.createTempDirectory("amv wt test é ")
         try {
             val repo = sandbox.resolve("demo-repo")
             Files.createDirectories(repo)
@@ -159,6 +183,19 @@ class SecurityHardeningTest {
             assertEquals("agent/q2-auth-pkce", branch)
             assertEquals(branch, GitWorktreeHelper.currentBranch(wtPath))
             assertEquals(sandbox.normalize(), wtPath.parent)
+
+            assertEquals(
+                wtPath to branch,
+                GitWorktreeHelper.createIsolatedWorktree(repo, 2, "Auth PKCE", WorktreeConfig()).getOrThrow()
+            )
+            val unrelated = Files.createDirectory(sandbox.resolve("demo-repo-q3-unrelated"))
+            assertTrue(GitWorktreeHelper.createIsolatedWorktree(repo, 3, "Unrelated", WorktreeConfig()).isFailure)
+            assertTrue(Files.isDirectory(unrelated))
+            assertTrue(
+                GitWorktreeHelper.createIsolatedWorktree(
+                    repo, 2, "Auth PKCE", WorktreeConfig(branchPrefix = "other")
+                ).isFailure
+            )
 
             // Modify file and verify unifiedDiff captures status + diff
             Files.writeString(wtPath.resolve("README.md"), "# Demo Updated\n")

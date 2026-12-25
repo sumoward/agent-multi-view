@@ -32,6 +32,7 @@ import ie.sumoward.agentmultiview.config.TrustGate
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
 import ie.sumoward.agentmultiview.util.TerminalPromptScanner
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
+import org.jetbrains.plugins.terminal.ShellStartupOptions
 import org.jetbrains.plugins.terminal.ShellTerminalWidget
 import java.awt.BorderLayout
 import java.awt.Cursor
@@ -55,6 +56,25 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.SwingConstants
 import javax.swing.Timer
+
+internal class BellAlert(linesAtBell: List<String>?) {
+    private var baseline = linesAtBell?.let(::normalize)
+
+    fun shouldClear(focused: Boolean = false, lines: List<String>? = null): Boolean {
+        if (focused) return true
+        if (lines == null) return false
+        val text = normalize(lines)
+        val previous = baseline
+        if (previous == null) baseline = text
+        return previous != null && previous != text
+    }
+
+    private fun normalize(lines: List<String>): String = buildString {
+        for (line in lines) {
+            for (char in line) if (!char.isWhitespace()) append(char)
+        }
+    }
+}
 
 /**
  * Single quadrant pane styled with native JetBrains New UI / Darcula / Light tokens.
@@ -87,6 +107,7 @@ class QuadrantPaneComponent(
         initialFamily = initialConfig.font.family
     )
 
+    @Volatile
     private var terminalWidget: ShellTerminalWidget? = null
     private val terminalHost = JPanel(BorderLayout())
 
@@ -113,8 +134,10 @@ class QuadrantPaneComponent(
 
     private var isFocusedPane = false
     private var needsAttention = false
+    private var bellAlert: BellAlert? = null
+    private val bellOnly: Boolean get() = bellAlert != null
     private var lastMatchedPrompt: String = ""
-    private var lastScannedTail: String = ""
+    private var lastScannedTail: String? = null
     private var gitBranch: String? = null
     private var piStatus: PiStatus? = null
     private var hasPiStatusOverride = false
@@ -143,7 +166,6 @@ class QuadrantPaneComponent(
         add(terminalHost, BorderLayout.CENTER)
         add(buildBottomStack(), BorderLayout.SOUTH)
 
-        applyConfig(initialConfig)
         refreshTheme()
 
         edtBufferTimer.start()
@@ -262,21 +284,20 @@ class QuadrantPaneComponent(
         return bottomStack
     }
 
-    fun ensureTerminalSpawned() {
+    private fun ensureTerminalSpawned(allowAutoStart: Boolean = true) {
         if (terminalWidget == null && !disposed.get() && !project.isDisposed) {
-            spawnTerminal()
+            spawnTerminal(allowAutoStart)
         }
     }
 
     fun restartTerminal() {
         if (disposed.get() || project.isDisposed) return
-        clearAttention()
         spawnTerminal()
     }
 
     fun clearTerminalBuffer() {
         runCatching { terminalWidget?.terminalPanel?.clearBuffer() }
-        lastScannedTail = ""
+        lastScannedTail = null
         if (!autoStartBlocked) {
             clearAttention()
         }
@@ -288,17 +309,16 @@ class QuadrantPaneComponent(
     // until quadrants move to the reworked Terminal API (2025.3+ TerminalView,
     // which currently only lives in the Terminal tool window, not embeddable).
     @Suppress("DEPRECATION")
-    private fun spawnTerminal() {
+    private fun spawnTerminal(allowAutoStart: Boolean = true) {
         terminalHost.removeAll()
         terminalWidget?.let { Disposer.dispose(it) }
         terminalWidget = null
+        resetSessionAttention()
 
-        val workingDir = resolveWorkingDir(currentPaneConfig.cwd)
-        activeWorkingDir = workingDir
+        var newWidget: ShellTerminalWidget? = null
         try {
-            val runner = object : LocalTerminalDirectRunner(project) {
-                fun openConnector(dir: String) = createTtyConnector(createProcess(dir))
-            }
+            val workingDir = resolveWorkingDir(currentPaneConfig.cwd)
+            val runner = LocalTerminalDirectRunner(project)
             val widget = object : ShellTerminalWidget(project, fontSettings, this) {
                 override fun createTerminalPanel(
                     settingsProvider: SettingsProvider,
@@ -313,10 +333,17 @@ class QuadrantPaneComponent(
                         override fun beep() {
                             super.beep()
                             val att = currentConfig.attention
-                            if (att.enabled && att.bellTriggersAttention && !isFocusedPane) {
+                            if (att.enabled && att.bellTriggersAttention) {
                                 runOnEdtIfAlive {
-                                    if (!isFocusedPane && !needsAttention) {
-                                        markAttention("Terminal bell — agent awaiting input")
+                                    val activeWidget = terminalWidget
+                                    if (activeWidget != null && activeWidget.terminalPanel === this && !isFocusedPane &&
+                                        !needsAttention && currentConfig.attention.enabled &&
+                                        currentConfig.attention.bellTriggersAttention
+                                    ) {
+                                        markAttention(
+                                            "Terminal bell — agent awaiting input",
+                                            BellAlert(readRecentTerminalLines(activeWidget, maxLines = 4))
+                                        )
                                     }
                                 }
                             }
@@ -324,7 +351,9 @@ class QuadrantPaneComponent(
                     }
                 }
             }
-            val connector = runner.openConnector(workingDir)
+            newWidget = widget
+            val options = ShellStartupOptions.Builder().workingDirectory(workingDir).build()
+            val connector = runner.createTtyConnector(runner.createProcess(runner.configureStartupOptions(options)))
             widget.start(connector)
 
             widget.terminalPanel.addMouseListener(object : MouseAdapter() {
@@ -334,11 +363,12 @@ class QuadrantPaneComponent(
             })
 
             terminalWidget = widget
+            activeWorkingDir = workingDir
             terminalHost.add(widget.component, BorderLayout.CENTER)
             terminalHost.revalidate()
             terminalHost.repaint()
 
-            if (currentPaneConfig.autoStart) {
+            if (allowAutoStart && currentPaneConfig.autoStart) {
                 if (TrustGate.isPaneTrusted(project, currentConfig, paneId)) {
                     launchSelectedAgent()
                 } else {
@@ -349,6 +379,9 @@ class QuadrantPaneComponent(
             }
         } catch (t: Throwable) {
             logger.warn("Could not start embedded terminal for Q$paneId", t)
+            terminalWidget = null
+            newWidget?.let { Disposer.dispose(it) }
+            terminalHost.removeAll()
             val fallback = JLabel(
                 "Terminal unavailable in Q$paneId (${t.message ?: "check shell configuration"})",
                 SwingConstants.CENTER
@@ -361,16 +394,28 @@ class QuadrantPaneComponent(
         }
     }
 
+    private fun resetSessionAttention() {
+        autoStartBlocked = false
+        hasPiStatusOverride = false
+        piStatus = null
+        lastScannedTail = null
+        clearAttention()
+    }
+
     private fun scanTerminalBufferOnEdt() {
-        if (disposed.get() || project.isDisposed || hasPiStatusOverride) return
-        val attention: AttentionConfig = currentConfig.attention
+        if (disposed.get() || project.isDisposed || paneId > currentConfig.layout.activeCount ||
+            (hasPiStatusOverride && !bellOnly)
+        ) return
         val widget = terminalWidget ?: return
-        val lines = readRecentTerminalLines(widget, maxLines = 4)
+        val lines = readRecentTerminalLines(widget, maxLines = 4) ?: return
+        if (bellAlert?.shouldClear(lines = lines) == true) clearAttention()
+        if (hasPiStatusOverride) return
+        val attention: AttentionConfig = currentConfig.attention
         val joined = lines.joinToString("\n")
         if (joined == lastScannedTail) return
         lastScannedTail = joined
 
-        when (val outcome = TerminalPromptScanner.evaluate(lines, attention, needsAttention && !autoStartBlocked)) {
+        when (val outcome = TerminalPromptScanner.evaluate(lines, attention, needsAttention && !autoStartBlocked && !bellOnly)) {
             is TerminalPromptScanner.ScanOutcome.NeedsApproval -> {
                 if (!autoStartBlocked) {
                     updateApprovalButtons()
@@ -410,13 +455,13 @@ class QuadrantPaneComponent(
             val method = widget.javaClass.methods.firstOrNull {
                 it.name == name && it.parameterCount == 1 && it.parameterTypes[0] == String::class.java
             } ?: continue
-            runCatching { method.invoke(widget, command) }
+            method.invoke(widget, command)
             return
         }
         widget.ttyConnector?.write("$command\n")
     }
 
-    private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String> {
+    private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String>? {
         return try {
             val buffer = widget.terminalTextBuffer
             val screenLines = buffer.screenLinesCount
@@ -430,7 +475,7 @@ class QuadrantPaneComponent(
                 }
             }
         } catch (_: Throwable) {
-            emptyList()
+            null
         }
     }
 
@@ -439,13 +484,13 @@ class QuadrantPaneComponent(
      */
     private fun pollFilesOffEdt() {
         if (disposed.get() || project.isDisposed) return
+        val config = currentConfig
         val pane = currentPaneConfig
-        val statusPath = PiStatus.resolveSafeStatusPath(project.basePath, pane.statusFile, paneId)
-        val parsedStatus = if (statusPath != null && Files.isRegularFile(statusPath)) {
-            runCatching { PiStatus.parse(Files.readString(statusPath)) }.getOrNull()
-        } else {
-            null
-        }
+        val widget = terminalWidget
+        val parsedStatus = if (widget != null && config.attention.enabled && paneId <= config.layout.activeCount &&
+            (pane.statusFile != null || pane.provider == DefaultsConfig.PROVIDER_PI ||
+                pane.provider == DefaultsConfig.PROVIDER_HERDR)
+        ) PiStatus.readFresh(project.basePath, pane.statusFile, paneId) else null
 
         bgTickCount = (bgTickCount + 1) % 8
         val refreshedBranch = if (bgTickCount == 1) {
@@ -458,34 +503,26 @@ class QuadrantPaneComponent(
 
         runOnEdtIfAlive {
             var footerDirty = false
-            if (parsedStatus != null) {
-                hasPiStatusOverride = true
+            if (widget === terminalWidget && pane == currentPaneConfig &&
+                config.attention.enabled == currentConfig.attention.enabled &&
+                (paneId <= config.layout.activeCount) == (paneId <= currentConfig.layout.activeCount)
+            ) {
                 if (parsedStatus != piStatus) {
                     piStatus = parsedStatus
+                    hasPiStatusOverride = parsedStatus != null
                     footerDirty = true
-                }
-                when {
-                    parsedStatus.isWaiting -> {
-                        if (!autoStartBlocked) {
-                            updateApprovalButtons()
+                    if (!autoStartBlocked) {
+                        if (parsedStatus?.isWaiting == true) {
                             markAttention(parsedStatus.prompt ?: "Waiting for approval")
+                        } else {
+                            if (!bellOnly) clearAttention()
+                            if (parsedStatus == null) lastScannedTail = null
                         }
                     }
-                    parsedStatus.isFinished -> {
-                        if (!autoStartBlocked) clearAttention()
-                    }
-                    else -> {
-                        if (!autoStartBlocked) clearAttention()
-                    }
                 }
-            } else if (hasPiStatusOverride) {
-                hasPiStatusOverride = false
-                piStatus = null
-                footerDirty = true
-                if (!autoStartBlocked) clearAttention()
             }
 
-            if (didCheckBranch && refreshedBranch != gitBranch) {
+            if (didCheckBranch && pane.cwd == currentPaneConfig.cwd && refreshedBranch != gitBranch) {
                 gitBranch = refreshedBranch
                 footerDirty = true
             }
@@ -496,6 +533,7 @@ class QuadrantPaneComponent(
     }
 
     fun handleApproveAction() {
+        if (!hasActionableAttention()) return
         if (autoStartBlocked) {
             launchSelectedAgent()
         } else {
@@ -513,13 +551,13 @@ class QuadrantPaneComponent(
         }
     }
 
-    fun sendQuickReply(reply: String) {
-        ensureTerminalSpawned()
+    private fun sendQuickReply(reply: String) {
+        if (!hasActionableAttention() || autoStartBlocked) return
+        val connector = terminalWidget?.ttyConnector ?: return
         try {
-            terminalWidget?.ttyConnector?.write("$reply\n")
-            if (!autoStartBlocked) {
-                clearAttention()
-            }
+            if (!connector.isConnected) return
+            connector.write("$reply\n")
+            clearAttention()
         } catch (t: Throwable) {
             logger.warn("Failed to send quick reply '$reply' to Q$paneId", t)
         }
@@ -542,19 +580,22 @@ class QuadrantPaneComponent(
     }
 
     fun launchSelectedAgent() {
-        if (!TrustGate.isPaneTrusted(project, currentConfig, paneId)) {
-            if (!TrustGate.requestTrust(project, currentConfig)) return
+        val config = currentConfig
+        if (!TrustGate.isPaneTrusted(project, config, paneId)) {
+            if (!TrustGate.requestTrust(project, config)) return
         }
-        autoStartBlocked = false
-        updateApprovalButtons()
-        ensureTerminalSpawned()
-        val cmd = currentProviderSpec.commandLine()
+        if (disposed.get() || project.isDisposed || config !== currentConfig) return
+        val cmd = config.providerFor(paneId).commandLine()
         if (cmd.isBlank()) return
+        ensureTerminalSpawned(allowAutoStart = false)
+        val widget = terminalWidget ?: return
+        if (config !== currentConfig) return
         try {
-            terminalWidget?.let { sendToShell(it, cmd) }
+            sendToShell(widget, cmd)
+            autoStartBlocked = false
             clearAttention()
         } catch (t: Throwable) {
-            logger.warn("Failed to run '$cmd' in Q$paneId", t)
+            logger.warn("Failed to launch the selected agent in Q$paneId", t)
         }
     }
 
@@ -671,6 +712,8 @@ class QuadrantPaneComponent(
     }
 
     fun applyConfig(config: AgentMultiViewConfig) {
+        val previousConfig = currentConfig
+        val previousPane = currentPaneConfig
         currentConfig = config
         val pane = config.panes.firstOrNull { it.id == paneId } ?: return
         val provider = config.providerFor(paneId)
@@ -683,6 +726,22 @@ class QuadrantPaneComponent(
 
         currentPaneConfig = pane
         currentProviderSpec = provider
+
+        if (previousConfig.attention != config.attention || previousPane.provider != pane.provider ||
+            previousConfig.providerFor(paneId) != provider || previousPane.autoStart != pane.autoStart ||
+            previousPane.statusFile != pane.statusFile || previousPane.cwd != pane.cwd ||
+            (paneId <= previousConfig.layout.activeCount) != (paneId <= config.layout.activeCount)
+        ) {
+            lastScannedTail = null
+            hasPiStatusOverride = false
+            piStatus = null
+            if (!autoStartBlocked) clearAttention()
+        }
+        if (autoStartBlocked && (!pane.autoStart || TrustGate.isPaneTrusted(project, config, paneId))) {
+            autoStartBlocked = false
+            lastScannedTail = null
+            clearAttention()
+        }
 
         titleLabel.text = pane.label
         providerBtn.text = "${shortProviderName(pane.provider, provider)} ▾"
@@ -721,6 +780,8 @@ class QuadrantPaneComponent(
     }
 
     private fun updateApprovalButtons() {
+        approveBtn.isVisible = !bellOnly
+        denyBtn.isVisible = !bellOnly
         if (autoStartBlocked) {
             approveBtn.text = "Review & Trust…"
             denyBtn.text = "Skip"
@@ -740,12 +801,14 @@ class QuadrantPaneComponent(
 
     fun setFocusedState(focused: Boolean) {
         isFocusedPane = focused
-        refreshTheme()
+        if (bellAlert?.shouldClear(focused = focused) == true) clearAttention() else refreshTheme()
     }
 
-    fun markAttention(promptText: String = "Approval required") {
-        val changed = !needsAttention || lastMatchedPrompt != promptText
+    private fun markAttention(promptText: String, bell: BellAlert? = null) {
+        val changed = !needsAttention || lastMatchedPrompt != promptText || bellOnly != (bell != null)
         needsAttention = true
+        bellAlert = bell
+        updateApprovalButtons()
         lastMatchedPrompt = promptText
         approvalPromptLabel.text = "⚠ $promptText"
         approvalBar.isVisible = true
@@ -758,6 +821,7 @@ class QuadrantPaneComponent(
     fun clearAttention() {
         if (!needsAttention) return
         needsAttention = false
+        bellAlert = null
         lastMatchedPrompt = ""
         approvalBar.isVisible = false
         refreshTheme()
@@ -765,6 +829,10 @@ class QuadrantPaneComponent(
     }
 
     fun isAwaitingAttention(): Boolean = needsAttention
+
+    fun hasActionableAttention(): Boolean = needsAttention && !bellOnly &&
+        paneId <= currentConfig.layout.activeCount && terminalWidget != null &&
+        (autoStartBlocked || piStatus?.isFresh() != false)
 
     fun focusTerminal() {
         ensureTerminalSpawned()

@@ -30,6 +30,7 @@ class ProportionalQuadPanel(
 
     private var applying = false
     private var syncCrosshair = true
+    private var structure: QuadrantLayoutStructure? = null
 
     private val rowSplitter = OnePixelSplitter(true, 0.5f).apply {
         setResizeEnabled(true)
@@ -86,11 +87,11 @@ class ProportionalQuadPanel(
         onRatiosChanged(r, t, b)
     }
 
-    private fun slotComponent(slotId: Int, activeCount: Int, config: AgentMultiViewConfig): JComponent {
+    private fun slotComponent(slotId: Int, activeCount: Int): JComponent {
         return if (slotId <= activeCount) {
             panes.getValue(slotId)
         } else {
-            placeholders.getValue(slotId).apply { updateFromConfig(config) }
+            placeholders.getValue(slotId)
         }
     }
 
@@ -102,6 +103,13 @@ class ProportionalQuadPanel(
         applying = true
         try {
             syncCrosshair = config.layout.syncCrosshair
+            rowSplitter.proportion = config.layout.rowRatio.toFloat()
+            topColSplitter.proportion = config.layout.topColRatio.toFloat()
+            botColSplitter.proportion = config.layout.botColRatio.toFloat()
+            placeholders.values.forEach { it.updateFromConfig(config) }
+
+            val nextStructure = QuadrantLayoutStructure.from(config)
+            if (structure == nextStructure) return
 
             removeAll()
             rowSplitter.firstComponent = null
@@ -117,17 +125,13 @@ class ProportionalQuadPanel(
             if (zoomed != null && panes.containsKey(zoomed)) {
                 add(panes.getValue(zoomed), BorderLayout.CENTER)
             } else if (config.layout.mode == LayoutConfig.MODE_FIXED || count == 4) {
-                topColSplitter.firstComponent = slotComponent(1, count, config)
-                topColSplitter.secondComponent = slotComponent(2, count, config)
-                botColSplitter.firstComponent = slotComponent(3, count, config)
-                botColSplitter.secondComponent = slotComponent(4, count, config)
+                topColSplitter.firstComponent = slotComponent(1, count)
+                topColSplitter.secondComponent = slotComponent(2, count)
+                botColSplitter.firstComponent = slotComponent(3, count)
+                botColSplitter.secondComponent = slotComponent(4, count)
 
                 rowSplitter.firstComponent = topColSplitter
                 rowSplitter.secondComponent = botColSplitter
-
-                topColSplitter.proportion = config.layout.topColRatio.toFloat()
-                botColSplitter.proportion = config.layout.botColRatio.toFloat()
-                rowSplitter.proportion = config.layout.rowRatio.toFloat()
 
                 add(rowSplitter, BorderLayout.CENTER)
             } else {
@@ -145,33 +149,50 @@ class ProportionalQuadPanel(
                         if (stackVertically) {
                             rowSplitter.firstComponent = panes.getValue(1)
                             rowSplitter.secondComponent = panes.getValue(2)
-                            rowSplitter.proportion = config.layout.rowRatio.toFloat()
                             add(rowSplitter, BorderLayout.CENTER)
                         } else {
                             topColSplitter.firstComponent = panes.getValue(1)
                             topColSplitter.secondComponent = panes.getValue(2)
-                            topColSplitter.proportion = config.layout.topColRatio.toFloat()
                             add(topColSplitter, BorderLayout.CENTER)
                         }
                     }
                     3 -> {
                         botColSplitter.firstComponent = panes.getValue(2)
                         botColSplitter.secondComponent = panes.getValue(3)
-                        botColSplitter.proportion = config.layout.botColRatio.toFloat()
 
                         rowSplitter.firstComponent = panes.getValue(1)
                         rowSplitter.secondComponent = botColSplitter
-                        rowSplitter.proportion = config.layout.rowRatio.toFloat()
                         add(rowSplitter, BorderLayout.CENTER)
                     }
                 }
             }
 
+            structure = nextStructure
             revalidate()
             repaint()
         } finally {
             applying = false
         }
+    }
+}
+
+internal data class QuadrantLayoutStructure(
+    val activeCount: Int,
+    val mode: String,
+    val twoPaneSplit: String,
+    val zoomedPane: Int?,
+    val anchor: String,
+    val windowMode: String
+) {
+    companion object {
+        fun from(config: AgentMultiViewConfig): QuadrantLayoutStructure = QuadrantLayoutStructure(
+            config.layout.activeCount,
+            config.layout.mode,
+            config.layout.twoPaneSplit,
+            config.window.zoomedPane,
+            config.window.anchor,
+            config.window.mode
+        )
     }
 }
 
