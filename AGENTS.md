@@ -9,7 +9,7 @@ When asked to resize quadrants, change font size, switch agent providers, or doc
 - `layout.mode`: `"adaptive"` | `"fixed"`
 - `layout.twoPaneSplit`: `"auto"` (vertical on left/right docks, horizontal on bottom/top) | `"horizontal"` | `"vertical"`
 - `layout.rowRatio`, `layout.topColRatio`, `layout.botColRatio`: `0.15`–`0.85` (preserved proportionally on window resize)
-- `font.globalSize`: `8`–`24` (plus per-pane `panes[i].fontDelta`: `-6`–`10`)
+- `font.globalSize`: `8`–`24` by default (clamped to `minSize`/`maxSize`, configurable `6`–`36`; plus per-pane `panes[i].fontDelta`: `-6`–`10`)
 - `defaults.provider`: `"copilot"` (default) | `"claude"` | `"pi"` | `"herdr"` | custom key
 - `window.mode`: `"docked"` | `"floating"` | `"windowed"`
 - `window.anchor`: `"bottom"` | `"right"` | `"left"` | `"top"`
