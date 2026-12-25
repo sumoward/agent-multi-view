@@ -403,6 +403,19 @@ class QuadrantPaneComponent(
         return false
     }
 
+
+    /** Supported send API from 2025.2; classic executeCommand before that. Both reflective: compile target is 2024.3. */
+    private fun sendToShell(widget: ShellTerminalWidget, command: String) {
+        for (name in listOf("sendCommandToExecute", "executeCommand")) {
+            val method = widget.javaClass.methods.firstOrNull {
+                it.name == name && it.parameterCount == 1 && it.parameterTypes[0] == String::class.java
+            } ?: continue
+            runCatching { method.invoke(widget, command) }
+            return
+        }
+        widget.ttyConnector?.write("$command\n")
+    }
+
     private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String> {
         return try {
             val buffer = widget.terminalTextBuffer
@@ -521,7 +534,7 @@ class QuadrantPaneComponent(
             if (runCatching { isShellBusy(widget) }.getOrDefault(false)) {
                 widget.ttyConnector?.write("$trimmed\n")
             } else {
-                widget.sendCommandToExecute(trimmed)
+                sendToShell(widget, trimmed)
             }
         } catch (t: Throwable) {
             logger.warn("Failed to send command to Q$paneId", t)
@@ -538,7 +551,7 @@ class QuadrantPaneComponent(
         val cmd = currentProviderSpec.commandLine()
         if (cmd.isBlank()) return
         try {
-            terminalWidget?.sendCommandToExecute(cmd)
+            terminalWidget?.let { sendToShell(it, cmd) }
             clearAttention()
         } catch (t: Throwable) {
             logger.warn("Failed to run '$cmd' in Q$paneId", t)
@@ -697,7 +710,7 @@ class QuadrantPaneComponent(
             val shellIdle = widget != null && !runCatching { isShellBusy(widget) }.getOrDefault(false)
             if (widget != null && shellIdle && targetPath != null && Files.isDirectory(targetPath)) {
                 ProviderSpec.safeCdCommand(targetPath.toString())?.let { cdCmd ->
-                    runCatching { widget.sendCommandToExecute(cdCmd) }
+                    runCatching { sendToShell(widget, cdCmd) }
                 }
             }
             refreshGitBranchAsync()
