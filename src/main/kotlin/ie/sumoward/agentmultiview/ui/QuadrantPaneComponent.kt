@@ -393,10 +393,14 @@ class QuadrantPaneComponent(
      */
     @Suppress("DEPRECATION")
     private fun isShellBusy(widget: ShellTerminalWidget): Boolean {
-        val supported = runCatching {
-            widget.javaClass.getMethod("isCommandRunning").invoke(widget) as? Boolean
-        }.getOrNull()
-        return supported ?: runCatching { widget.hasRunningCommands() }.getOrDefault(false)
+        for (name in listOf("isCommandRunning", "hasRunningCommands")) {
+            val result = runCatching {
+                widget.javaClass.methods.firstOrNull { it.name == name && it.parameterCount == 0 }
+                    ?.invoke(widget) as? Boolean
+            }.getOrNull()
+            if (result != null) return result
+        }
+        return false
     }
 
     private fun readRecentTerminalLines(widget: ShellTerminalWidget, maxLines: Int): List<String> {
