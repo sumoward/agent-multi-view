@@ -49,6 +49,15 @@ object GitWorktreeHelper {
         }
     }
 
+    internal fun diffGlanceExtension(diff: String): String {
+        val hasPatch = diff.lineSequence().windowed(size = 3, partialWindows = true) { lines ->
+            lines[0].startsWith("diff --git ") ||
+                (lines.size == 3 && lines[0].startsWith("--- ") &&
+                    lines[1].startsWith("+++ ") && lines[2].startsWith("@@ "))
+        }.any { it }
+        return if (hasPatch) "diff" else "txt"
+    }
+
     fun createIsolatedWorktree(
         repoDir: Path,
         paneId: Int,

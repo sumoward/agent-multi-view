@@ -22,6 +22,8 @@ import com.intellij.util.ui.JBUI
 import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalTextBuffer
 import com.jediterm.terminal.ui.settings.SettingsProvider
+import ie.sumoward.agentmultiview.actions.registerQuadrantShortcuts
+import ie.sumoward.agentmultiview.actions.terminalShortcutActions
 import ie.sumoward.agentmultiview.config.AgentMultiViewConfig
 import ie.sumoward.agentmultiview.config.AttentionConfig
 import ie.sumoward.agentmultiview.config.DefaultsConfig
@@ -165,6 +167,7 @@ class QuadrantPaneComponent(
         add(buildHeader(), BorderLayout.NORTH)
         add(terminalHost, BorderLayout.CENTER)
         add(buildBottomStack(), BorderLayout.SOUTH)
+        registerQuadrantShortcuts(this, this)
 
         refreshTheme()
 
@@ -330,6 +333,8 @@ class QuadrantPaneComponent(
                         textBuffer,
                         styleState
                     ) {
+                        override fun getActions() = terminalShortcutActions(project) + super.getActions()
+
                         override fun beep() {
                             super.beep()
                             val att = currentConfig.attention
@@ -694,7 +699,8 @@ class QuadrantPaneComponent(
             val diff = GitWorktreeHelper.unifiedDiff(dir)
             runOnEdtIfAlive {
                 val safeBranch = GitWorktreeHelper.slugify(branch).ifBlank { "diff" }
-                val vFile = LightVirtualFile("Q$paneId-$safeBranch.diff", diff)
+                val extension = GitWorktreeHelper.diffGlanceExtension(diff)
+                val vFile = LightVirtualFile("Q$paneId-$safeBranch.$extension", diff)
                 FileEditorManager.getInstance(project).openFile(vFile, true)
             }
         }

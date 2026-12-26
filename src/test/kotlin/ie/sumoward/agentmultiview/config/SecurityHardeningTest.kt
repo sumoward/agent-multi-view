@@ -1,10 +1,20 @@
 package ie.sumoward.agentmultiview.config
 
+import com.intellij.openapi.actionSystem.CustomShortcutSet
+import com.intellij.openapi.actionSystem.KeyboardShortcut
+import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.util.Disposer
+import ie.sumoward.agentmultiview.actions.FocusQuadrant4Action
+import ie.sumoward.agentmultiview.actions.registerQuadrantShortcuts
+import ie.sumoward.agentmultiview.actions.shortcutTerminalAction
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
 import ie.sumoward.agentmultiview.ui.BellAlert
 import ie.sumoward.agentmultiview.util.TerminalPromptScanner
+import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
+import javax.swing.JPanel
+import javax.swing.KeyStroke
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -123,6 +133,41 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `terminal actions honor the active single-stroke key binding`() {
+        val stroke = KeyStroke.getKeyStroke("alt B")
+        val shortcut = KeyboardShortcut(stroke, null)
+        val chord = KeyboardShortcut(stroke, KeyStroke.getKeyStroke("alt C"))
+        assertNull(shortcutTerminalAction("broadcast", listOf(chord)) { error("unexpected invocation") })
+
+        var invoked = false
+        val action = assertNotNull(shortcutTerminalAction("broadcast", listOf(shortcut)) { invoked = true })
+        val event = KeyEvent(JPanel(), KeyEvent.KEY_PRESSED, 0, KeyEvent.ALT_DOWN_MASK, KeyEvent.VK_B, 'b')
+        assertTrue(action.matches(event))
+        assertTrue(action.actionPerformed(event))
+        assertTrue(invoked)
+    }
+
+    @Test
+    fun `focus quadrant four registers its existing shortcut only on the quadrant`() {
+        val quadrant = JPanel()
+        val other = JPanel()
+        val lifetime = Disposer.newDisposable()
+        val binding = CustomShortcutSet(KeyStroke.getKeyStroke("alt 4"))
+        val focus = FocusQuadrant4Action().apply { shortcutSet = binding }
+        try {
+            registerQuadrantShortcuts(quadrant, lifetime) { id ->
+                focus.takeIf { id == "ie.sumoward.agentmultiview.FocusQ4" }
+            }
+            assertEquals(listOf(focus), ActionUtil.getActions(quadrant))
+            assertTrue(ActionUtil.getActions(other).isEmpty())
+            assertTrue(focus.shortcutSet === binding)
+        } finally {
+            Disposer.dispose(lifetime)
+        }
+        assertTrue(ActionUtil.getActions(quadrant).isEmpty())
+    }
+
+    @Test
     fun `bell alert clears on focus or changed output but not a failed read`() {
         val beforeBell = listOf("Agent is running")
         val alert = BellAlert(beforeBell)
@@ -198,12 +243,21 @@ class SecurityHardeningTest {
             )
 
             // Modify file and verify unifiedDiff captures status + diff
+            assertEquals("txt", GitWorktreeHelper.diffGlanceExtension(GitWorktreeHelper.unifiedDiff(wtPath)))
             Files.writeString(wtPath.resolve("README.md"), "# Demo Updated\n")
             val diff = GitWorktreeHelper.unifiedDiff(wtPath)
             assertTrue(diff.contains("Demo Updated"))
+            assertEquals("diff", GitWorktreeHelper.diffGlanceExtension(diff))
         } finally {
             sandbox.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun `diff glance recognizes a unified patch without a git header`() {
+        val headers = "# Working tree status\n#   M README.md\n\n--- a/README.md\n+++ b/README.md"
+        assertEquals("diff", GitWorktreeHelper.diffGlanceExtension("$headers\n@@ -1 +1 @@\n-Old\n+New\n"))
+        assertEquals("txt", GitWorktreeHelper.diffGlanceExtension(headers))
     }
 
     @Test
