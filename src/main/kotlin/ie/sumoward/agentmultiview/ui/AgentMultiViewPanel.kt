@@ -340,9 +340,15 @@ class AgentMultiViewPanel(
     }
 
     private fun toggleZoom(paneId: Int) {
-        configService.update { cfg ->
-            val nextZoom = if (cfg.window.zoomedPane == paneId) null else paneId
-            cfg.copy(window = cfg.window.copy(zoomedPane = nextZoom))
+        toggleZoomAndRestoreFocus(
+            paneId,
+            updateConfig = { configService.update(transform = it) },
+            invokeLater = { request -> ApplicationManager.getApplication().invokeLater { request() } }
+        ) { id ->
+            val pane = panes.getValue(id)
+            if (!project.isDisposed && focusedPaneId == id && pane.isShowing) {
+                pane.focusTerminal()
+            }
         }
     }
 
@@ -430,4 +436,17 @@ class AgentMultiViewPanel(
     override fun dispose() {
         // Child QuadrantPaneComponents, config listener, and LafManagerListener are disposed via Disposer
     }
+}
+
+internal fun toggleZoomAndRestoreFocus(
+    paneId: Int,
+    updateConfig: ((AgentMultiViewConfig) -> AgentMultiViewConfig) -> Unit,
+    invokeLater: (() -> Unit) -> Unit,
+    focusTerminal: (Int) -> Unit
+) {
+    updateConfig { cfg ->
+        val nextZoom = if (cfg.window.zoomedPane == paneId) null else paneId
+        cfg.copy(window = cfg.window.copy(zoomedPane = nextZoom))
+    }
+    invokeLater { focusTerminal(paneId) }
 }
