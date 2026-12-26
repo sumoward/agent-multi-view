@@ -1,6 +1,11 @@
 package ie.sumoward.agentmultiview.config
 
+import com.intellij.openapi.actionSystem.CustomShortcutSet
 import com.intellij.openapi.actionSystem.KeyboardShortcut
+import com.intellij.openapi.actionSystem.ex.ActionUtil
+import com.intellij.openapi.util.Disposer
+import ie.sumoward.agentmultiview.actions.FocusQuadrant4Action
+import ie.sumoward.agentmultiview.actions.registerQuadrantShortcuts
 import ie.sumoward.agentmultiview.actions.shortcutTerminalAction
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
 import ie.sumoward.agentmultiview.ui.BellAlert
@@ -140,6 +145,26 @@ class SecurityHardeningTest {
         assertTrue(action.matches(event))
         assertTrue(action.actionPerformed(event))
         assertTrue(invoked)
+    }
+
+    @Test
+    fun `focus quadrant four registers its existing shortcut only on the quadrant`() {
+        val quadrant = JPanel()
+        val other = JPanel()
+        val lifetime = Disposer.newDisposable()
+        val binding = CustomShortcutSet(KeyStroke.getKeyStroke("alt 4"))
+        val focus = FocusQuadrant4Action().apply { shortcutSet = binding }
+        try {
+            registerQuadrantShortcuts(quadrant, lifetime) { id ->
+                focus.takeIf { id == "ie.sumoward.agentmultiview.FocusQ4" }
+            }
+            assertEquals(listOf(focus), ActionUtil.getActions(quadrant))
+            assertTrue(ActionUtil.getActions(other).isEmpty())
+            assertTrue(focus.shortcutSet === binding)
+        } finally {
+            Disposer.dispose(lifetime)
+        }
+        assertTrue(ActionUtil.getActions(quadrant).isEmpty())
     }
 
     @Test

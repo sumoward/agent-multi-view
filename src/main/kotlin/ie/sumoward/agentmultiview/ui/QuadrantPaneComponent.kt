@@ -22,6 +22,7 @@ import com.intellij.util.ui.JBUI
 import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalTextBuffer
 import com.jediterm.terminal.ui.settings.SettingsProvider
+import ie.sumoward.agentmultiview.actions.registerQuadrantShortcuts
 import ie.sumoward.agentmultiview.actions.terminalShortcutActions
 import ie.sumoward.agentmultiview.config.AgentMultiViewConfig
 import ie.sumoward.agentmultiview.config.AttentionConfig
@@ -166,6 +167,7 @@ class QuadrantPaneComponent(
         add(buildHeader(), BorderLayout.NORTH)
         add(terminalHost, BorderLayout.CENTER)
         add(buildBottomStack(), BorderLayout.SOUTH)
+        registerQuadrantShortcuts(this, this)
 
         refreshTheme()
 

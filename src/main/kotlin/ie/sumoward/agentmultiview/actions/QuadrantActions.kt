@@ -1,5 +1,6 @@
 package ie.sumoward.agentmultiview.actions
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
@@ -19,13 +20,24 @@ import ie.sumoward.agentmultiview.config.TrustGate
 import ie.sumoward.agentmultiview.ui.AgentMultiViewPanel
 import ie.sumoward.agentmultiview.ui.AgentMultiViewToolWindowFactory
 import java.awt.event.KeyEvent
+import javax.swing.JComponent
 
-private val terminalActionIds = listOf("FocusQ1", "FocusQ2", "FocusQ3", "FocusQ4", "ToggleZoom",
+private val quadrantActionIds = listOf("FocusQ1", "FocusQ2", "FocusQ3", "FocusQ4", "ToggleZoom",
     "JumpToNextWaiting", "QuickApprove", "BroadcastPrompt").map { "ie.sumoward.agentmultiview.$it" }
+
+internal fun registerQuadrantShortcuts(
+    component: JComponent,
+    parentDisposable: Disposable,
+    findAction: (String) -> AnAction? = ActionManager.getInstance()::getAction
+) {
+    for (id in quadrantActionIds) {
+        findAction(id)?.registerCustomShortcutSet(component, parentDisposable)
+    }
+}
 
 internal fun terminalShortcutActions(project: Project): List<TerminalAction> {
     val keymap = KeymapManager.getInstance().activeKeymap
-    return terminalActionIds.mapNotNull { id ->
+    return quadrantActionIds.mapNotNull { id ->
         shortcutTerminalAction(id, keymap.getShortcuts(id).filterIsInstance<KeyboardShortcut>()) { event ->
             ActionManager.getInstance().getAction(id)?.let { action ->
                 ActionUtil.invokeAction(action, SimpleDataContext.getProjectContext(project), ActionPlaces.KEYBOARD_SHORTCUT, event, null)
