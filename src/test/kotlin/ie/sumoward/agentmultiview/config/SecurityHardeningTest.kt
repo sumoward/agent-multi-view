@@ -254,6 +254,13 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `diff glance recognizes a unified patch without a git header`() {
+        val headers = "# Working tree status\n#   M README.md\n\n--- a/README.md\n+++ b/README.md"
+        assertEquals("diff", GitWorktreeHelper.diffGlanceExtension("$headers\n@@ -1 +1 @@\n-Old\n+New\n"))
+        assertEquals("txt", GitWorktreeHelper.diffGlanceExtension(headers))
+    }
+
+    @Test
     fun `config caps providers patterns labels`() {
         val cfg = AgentMultiViewConfig.fromJson(
             """{"defaults":{"providers":{"Bad Key!":{"label":"x","command":"evil"}}},
