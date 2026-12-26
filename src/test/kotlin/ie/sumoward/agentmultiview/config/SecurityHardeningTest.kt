@@ -1,10 +1,15 @@
 package ie.sumoward.agentmultiview.config
 
+import com.intellij.openapi.actionSystem.KeyboardShortcut
+import ie.sumoward.agentmultiview.actions.shortcutTerminalAction
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
 import ie.sumoward.agentmultiview.ui.BellAlert
 import ie.sumoward.agentmultiview.util.TerminalPromptScanner
+import java.awt.event.KeyEvent
 import java.nio.file.Files
 import java.nio.file.Path
+import javax.swing.JPanel
+import javax.swing.KeyStroke
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -123,6 +128,21 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `terminal actions honor the active single-stroke key binding`() {
+        val stroke = KeyStroke.getKeyStroke("alt B")
+        val shortcut = KeyboardShortcut(stroke, null)
+        val chord = KeyboardShortcut(stroke, KeyStroke.getKeyStroke("alt C"))
+        assertNull(shortcutTerminalAction("broadcast", listOf(chord)) { error("unexpected invocation") })
+
+        var invoked = false
+        val action = assertNotNull(shortcutTerminalAction("broadcast", listOf(shortcut)) { invoked = true })
+        val event = KeyEvent(JPanel(), KeyEvent.KEY_PRESSED, 0, KeyEvent.ALT_DOWN_MASK, KeyEvent.VK_B, 'b')
+        assertTrue(action.matches(event))
+        assertTrue(action.actionPerformed(event))
+        assertTrue(invoked)
+    }
+
+    @Test
     fun `bell alert clears on focus or changed output but not a failed read`() {
         val beforeBell = listOf("Agent is running")
         val alert = BellAlert(beforeBell)
@@ -198,9 +218,11 @@ class SecurityHardeningTest {
             )
 
             // Modify file and verify unifiedDiff captures status + diff
+            assertEquals("txt", GitWorktreeHelper.diffGlanceExtension(GitWorktreeHelper.unifiedDiff(wtPath)))
             Files.writeString(wtPath.resolve("README.md"), "# Demo Updated\n")
             val diff = GitWorktreeHelper.unifiedDiff(wtPath)
             assertTrue(diff.contains("Demo Updated"))
+            assertEquals("diff", GitWorktreeHelper.diffGlanceExtension(diff))
         } finally {
             sandbox.toFile().deleteRecursively()
         }

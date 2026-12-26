@@ -49,6 +49,9 @@ object GitWorktreeHelper {
         }
     }
 
+    internal fun diffGlanceExtension(diff: String): String =
+        if (diff.lineSequence().any { it.startsWith("diff --git ") }) "diff" else "txt"
+
     fun createIsolatedWorktree(
         repoDir: Path,
         paneId: Int,
