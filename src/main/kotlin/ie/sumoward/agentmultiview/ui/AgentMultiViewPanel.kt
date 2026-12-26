@@ -21,9 +21,11 @@ import ie.sumoward.agentmultiview.config.LayoutConfig
 import ie.sumoward.agentmultiview.config.WindowConfig
 import java.awt.BorderLayout
 import java.awt.FlowLayout
+import java.awt.KeyboardFocusManager
 import javax.swing.BorderFactory
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.SwingUtilities
 
 /**
  * Main UI root for the dockable, detachable Agent Multi-View Tool Window.
@@ -340,8 +342,11 @@ class AgentMultiViewPanel(
     }
 
     private fun toggleZoom(paneId: Int) {
+        val focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+        val shouldRestoreFocus = focusOwner != null && SwingUtilities.isDescendingFrom(focusOwner, this)
         toggleZoomAndRestoreFocus(
             paneId,
+            shouldRestoreFocus = shouldRestoreFocus,
             updateConfig = { configService.update(transform = it) },
             invokeLater = { request -> ApplicationManager.getApplication().invokeLater { request() } }
         ) { id ->
@@ -440,6 +445,7 @@ class AgentMultiViewPanel(
 
 internal fun toggleZoomAndRestoreFocus(
     paneId: Int,
+    shouldRestoreFocus: Boolean,
     updateConfig: ((AgentMultiViewConfig) -> AgentMultiViewConfig) -> Unit,
     invokeLater: (() -> Unit) -> Unit,
     focusTerminal: (Int) -> Unit
@@ -448,5 +454,7 @@ internal fun toggleZoomAndRestoreFocus(
         val nextZoom = if (cfg.window.zoomedPane == paneId) null else paneId
         cfg.copy(window = cfg.window.copy(zoomedPane = nextZoom))
     }
-    invokeLater { focusTerminal(paneId) }
+    if (shouldRestoreFocus) {
+        invokeLater { focusTerminal(paneId) }
+    }
 }

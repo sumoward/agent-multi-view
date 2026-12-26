@@ -25,6 +25,7 @@ class ZoomFocusTest {
 
             fun toggle() = toggleZoomAndRestoreFocus(
                 paneId = 3,
+                shouldRestoreFocus = true,
                 updateConfig = { update ->
                     config = update(config)
                     activePane.parent.remove(activePane)
@@ -51,5 +52,23 @@ class ZoomFocusTest {
             assertEquals(listOf(3, 3), focusRequests)
             assertTrue(deferred.isEmpty())
         }
+    }
+
+    @Test
+    fun `zoom and restore do not claim focus from outside the panel`() {
+        var config = AgentMultiViewConfig.default()
+
+        fun toggle() = toggleZoomAndRestoreFocus(
+            paneId = 3,
+            shouldRestoreFocus = false,
+            updateConfig = { config = it(config) },
+            invokeLater = { error("Unexpected deferred focus request") },
+            focusTerminal = { error("Unexpected terminal focus request") }
+        )
+
+        toggle()
+        assertEquals(3, config.window.zoomedPane)
+        toggle()
+        assertNull(config.window.zoomedPane)
     }
 }
