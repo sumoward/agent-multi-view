@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
+- **Terminal focus & shortcuts**: restored terminal focus after quadrant zoom/restore (#6), kept quadrant shortcuts active inside terminal panes, and supported clean-worktree diff glance (#5).
 - **2024.3 PTY startup & lifecycle**: replaced `LocalTerminalDirectRunner.createProcess(String)` with `configureStartupOptions` + `createProcess(ShellStartupOptions)` for IntelliJ 2024.3 compatibility; initialized `panes` before starting sessions; unified manual launch and terminal spawn to prevent double dispatch; reset blocked/scanner state on session and config transitions.
 - **Pi status freshness & bell separation**: `PiStatus` now enforces a 10-minute `updatedAt` freshness window, `toRealPath()` containment under the project root or `~/.cache/pi-agent/`, and an 8 KB read cap. Bell-only alerts are separated from actionable approval prompts (auto-clearing on focus or resumed non-whitespace output) and quick replies require an active session.
 - **Config hot-reload & atomic writes**: replaced predictable `.tmp` sibling writes with `Files.createTempFile` + atomic move, recreated deleted config files on save, closed `WatchService` on registration failure or invalidation, cancelled pending debounced writes on external reload, and allowed external reverts back to previously-written JSON.
