@@ -35,6 +35,7 @@ import ie.sumoward.agentmultiview.config.TrustGate
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
 import ie.sumoward.agentmultiview.util.TerminalPromptScanner
 import org.jetbrains.plugins.terminal.AbstractTerminalRunner
+import org.jetbrains.plugins.terminal.JBTerminalSystemSettingsProvider
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
 import org.jetbrains.plugins.terminal.ShellStartupOptions
 import org.jetbrains.plugins.terminal.ShellTerminalWidget
@@ -42,6 +43,7 @@ import java.awt.BorderLayout
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -106,10 +108,7 @@ class QuadrantPaneComponent(
     private val logger = Logger.getInstance(QuadrantPaneComponent::class.java)
     private val disposed = AtomicBoolean(false)
 
-    private val fontSettings = QuadrantFontSettingsProvider(
-        initialSize = initialConfig.effectiveFontSize(paneId),
-        initialFamily = initialConfig.font.family
-    )
+    private var terminalFont = QuadrantTerminalFont(initialConfig.effectiveFontSize(paneId), initialConfig.font.family)
 
     @Volatile
     private var terminalWidget: ShellTerminalWidget? = null
@@ -154,7 +153,6 @@ class QuadrantPaneComponent(
     @Volatile
     private var currentPaneConfig: PaneConfig = initialConfig.panes.first { it.id == paneId }
     private var currentProviderSpec: ProviderSpec = initialConfig.providerFor(paneId)
-    private var currentFontSize: Int = initialConfig.effectiveFontSize(paneId)
     private var activeWorkingDir: String = ""
 
     private val edtBufferTimer = Timer(800) { scanTerminalBufferOnEdt() }
@@ -320,7 +318,7 @@ class QuadrantPaneComponent(
         try {
             val workingDir = resolveWorkingDir(currentPaneConfig.cwd)
             val runner = LocalTerminalDirectRunner(project)
-            val widget = object : ShellTerminalWidget(project, fontSettings, this) {
+            val widget = object : ShellTerminalWidget(project, JBTerminalSystemSettingsProvider(), this) {
                 override fun createTerminalPanel(
                     settingsProvider: SettingsProvider,
                     styleState: StyleState,
@@ -331,6 +329,8 @@ class QuadrantPaneComponent(
                         textBuffer,
                         styleState
                     ) {
+                        override fun createFont(): Font = terminalFont.deriveFrom(super.createFont())
+
                         override fun getActions() = terminalShortcutActions(project) + super.getActions()
 
                         override fun beep() {
@@ -757,16 +757,15 @@ class QuadrantPaneComponent(
         providerBtn.text = "${shortProviderName(pane.provider, provider)} ▾"
         zoomBtn.icon = if (isZoomed) AllIcons.General.ActualZoom else AllIcons.General.FitContent
 
+        val nextFont = QuadrantTerminalFont(effFont, config.font.family)
+        if (nextFont != terminalFont) {
+            terminalFont = nextFont
+            terminalWidget?.terminalPanel?.fontChanged()
+        }
+
         if (shouldBeSpawned && terminalWidget == null) {
             spawnTerminal()
             refreshGitBranchAsync()
-        }
-
-        if (effFont != currentFontSize || fontSettings.customFontFamily != config.font.family) {
-            currentFontSize = effFont
-            fontSettings.customFontSize = effFont.toFloat()
-            fontSettings.customFontFamily = config.font.family
-            terminalWidget?.terminalPanel?.fontChanged()
         }
 
         if (cwdChanged) {
@@ -802,7 +801,7 @@ class QuadrantPaneComponent(
         val branchPart = gitBranch?.let { "⎇ $it  ·  " } ?: ""
         footerLeftLabel.text = "$branchPart${currentProviderSpec.commandLine()}  ·  ${currentPaneConfig.cwd}"
         val statusPart = piStatus?.footerSuffix()?.takeIf { it.isNotBlank() }?.let { "$it  ·  " } ?: ""
-        footerRightLabel.text = "$statusPart${currentFontSize}pt"
+        footerRightLabel.text = "$statusPart${terminalFont.size}pt"
         providerBtn.toolTipText = "Provider: ${currentProviderSpec.label} — ${currentProviderSpec.commandLine()} (click for menu)"
     }
 
