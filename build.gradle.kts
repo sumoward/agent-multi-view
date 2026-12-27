@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "ie.sumoward"
-version = "0.4.1"
+version = "0.4.2"
 
 repositories {
     mavenCentral()
@@ -33,6 +33,13 @@ intellijPlatform {
             untilBuild = "253.*"
         }
         changeNotes = """
+            <h3>0.4.2</h3>
+            <ul>
+              <li>Marketplace release packaging all verified 0.4.x fixes for IntelliJ 2024.3–2025.3 (<code>243</code>–<code>253.*</code>).</li>
+              <li>Terminal UX: restore terminal focus after quadrant zoom/restore, keep quadrant shortcuts active inside terminals, and support clean-worktree diff glance.</li>
+              <li>2024.3 PTY startup &amp; lifecycle hardening: use <code>configureStartupOptions</code> + <code>createProcess(ShellStartupOptions)</code>, prevent double dispatch, and reset scanner/blocked state on transitions.</li>
+              <li>Reliability &amp; security: Pi status freshness window + containment + 8 KB cap, atomic temp-file config saves, and clean <code>WatchService</code> teardown.</li>
+            </ul>
             <h3>0.4.1</h3>
             <ul>
               <li>JetBrains verifier compatibility: declared range capped at 2025.3 (253.*) because the classic embedded-terminal classes used for quadrants are internal/deprecated and reference APIs removed in 2026.2+; a 2026.x build needs the reworked Terminal API.</li>
