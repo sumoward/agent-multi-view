@@ -823,7 +823,7 @@ class QuadrantPaneComponent(
 
         val pending = terminalStartup.pending
         if (pending != null && pending.workingDir != newWorkingDir) {
-            spawnTerminal(pending.allowAutoStart)?.onReady?.addAll(pending.onReady)
+            spawnTerminal(pending.allowAutoStart)
             refreshGitBranchAsync()
         } else if (shouldBeSpawned && terminalWidget == null && pending == null) {
             spawnTerminal()

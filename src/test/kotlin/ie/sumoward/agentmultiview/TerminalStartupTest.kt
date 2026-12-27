@@ -36,6 +36,23 @@ class TerminalStartupTest {
     }
 
     @Test
+    fun `changing worktree during startup discards queued actions`() {
+        val startup = TerminalStartup<String>()
+        val original = startup.begin("/old", allowAutoStart = true)
+        val calls = mutableListOf<String>()
+        original.onReady += { calls += it }
+
+        startup.cancel()
+        val replacement = startup.begin("/new", allowAutoStart = true)
+
+        assertTrue(original.onReady.isEmpty())
+        assertFalse(startup.finish(original))
+        assertTrue(startup.finish(replacement))
+        replacement.onReady.forEach { it("new shell") }
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
     fun `cancellation rejects a late completion`() {
         val startup = TerminalStartup<String>()
         val request = startup.begin("/project", allowAutoStart = true)

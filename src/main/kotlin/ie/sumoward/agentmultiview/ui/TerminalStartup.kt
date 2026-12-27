@@ -13,11 +13,12 @@ internal class TerminalStartup<T> {
 
     fun finish(request: Request<T>): Boolean {
         if (pending !== request) return false
-        cancel()
+        pending = null
         return true
     }
 
     fun cancel() {
+        pending?.onReady?.clear()
         pending = null
     }
 }
