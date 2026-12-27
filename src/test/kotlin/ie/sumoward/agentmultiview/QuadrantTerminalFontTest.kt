@@ -29,4 +29,26 @@ class QuadrantTerminalFontTest {
             assertEquals(base.style, font.style)
         }
     }
+
+    @Test
+    fun `glyph font matches cell size and uses the configured family for supported text`() {
+        val config = QuadrantTerminalFont(8, Font.SERIF)
+        val text = "A".toCharArray()
+        val font = config.deriveForGlyphs(base, text, 0, text.size)
+
+        assertEquals(config.deriveFrom(base).size2D, font.size2D)
+        assertEquals(Font.SERIF, font.family)
+        assertEquals(base.style, font.style)
+    }
+
+    @Test
+    fun `glyph font preserves IDE fallback at the configured size`() {
+        val unsupported = "\uDBFF\uDFFF".toCharArray()
+        for (family in listOf(null, "", Font.SERIF)) {
+            val font = QuadrantTerminalFont(8, family).deriveForGlyphs(base, unsupported, 0, unsupported.size)
+            assertEquals(base.family, font.family)
+            assertEquals(base.style, font.style)
+            assertEquals(JBUI.scaleFontSize(8f).toFloat(), font.size2D)
+        }
+    }
 }

@@ -20,6 +20,7 @@ import com.intellij.ui.JBColor
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
 import com.jediterm.core.util.TermSize
+import com.jediterm.terminal.TextStyle
 import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalTextBuffer
 import com.jediterm.terminal.ui.settings.SettingsProvider
@@ -330,6 +331,9 @@ class QuadrantPaneComponent(
                         styleState
                     ) {
                         override fun createFont(): Font = terminalFont.deriveFrom(super.createFont())
+
+                        override fun getFontToDisplay(chars: CharArray, start: Int, end: Int, style: TextStyle): Font =
+                            terminalFont.deriveForGlyphs(super.getFontToDisplay(chars, start, end, style), chars, start, end)
 
                         override fun getActions() = terminalShortcutActions(project) + super.getActions()
 
