@@ -21,6 +21,7 @@ import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
 import com.jediterm.core.util.TermSize
 import com.jediterm.terminal.TextStyle
+import com.jediterm.terminal.TtyConnector
 import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalTextBuffer
 import com.jediterm.terminal.ui.settings.SettingsProvider
@@ -113,6 +114,7 @@ class QuadrantPaneComponent(
 
     @Volatile
     private var terminalWidget: ShellTerminalWidget? = null
+    private val terminalStartup = TerminalStartup<ShellTerminalWidget>()
     private val terminalHost = JPanel(BorderLayout())
 
     private val headerPanel = JPanel(BorderLayout(JBUI.scale(6), 0))
@@ -288,9 +290,15 @@ class QuadrantPaneComponent(
         return bottomStack
     }
 
-    private fun ensureTerminalSpawned(allowAutoStart: Boolean = true) {
-        if (terminalWidget == null && !disposed.get() && !project.isDisposed) {
-            spawnTerminal(allowAutoStart)
+    private fun withTerminal(allowAutoStart: Boolean = true, action: (ShellTerminalWidget) -> Unit) {
+        if (disposed.get() || project.isDisposed) return
+        val widget = terminalWidget
+        if (widget != null) {
+            action(widget)
+        } else {
+            val pending = terminalStartup.pending ?: spawnTerminal(allowAutoStart)
+            if (!allowAutoStart) pending?.allowAutoStart = false
+            pending?.onReady?.add(action)
         }
     }
 
@@ -309,16 +317,47 @@ class QuadrantPaneComponent(
 
     // The reworked Terminal API is only available in the Terminal tool window.
     @Suppress("DEPRECATION")
-    private fun spawnTerminal(allowAutoStart: Boolean = true) {
+    private fun spawnTerminal(allowAutoStart: Boolean = true): TerminalStartup.Request<ShellTerminalWidget>? {
         terminalHost.removeAll()
         terminalWidget?.let { Disposer.dispose(it) }
         terminalWidget = null
+        terminalStartup.cancel()
         resetSessionAttention()
 
+        return try {
+            val workingDir = resolveWorkingDir(currentPaneConfig.cwd)
+            val options = ShellStartupOptions.Builder()
+                .workingDirectory(workingDir)
+                .initialTermSize(TermSize(80, 24))
+                .build()
+            val request = terminalStartup.begin(workingDir, allowAutoStart)
+            val app = ApplicationManager.getApplication()
+            app.executeOnPooledThread {
+                if (disposed.get() || project.isDisposed) return@executeOnPooledThread
+                val result = runCatching { createTerminalConnector(LocalTerminalDirectRunner(project), options) }
+                app.invokeLater {
+                    if (disposed.get() || project.isDisposed || !terminalStartup.finish(request)) {
+                        result.getOrNull()?.let { connector -> app.executeOnPooledThread { closeUnusedConnector(connector) } }
+                    } else {
+                        result.fold(
+                            onSuccess = { startTerminalWidget(request, it) },
+                            onFailure = ::showTerminalStartupFailure
+                        )
+                    }
+                }
+            }
+            request
+        } catch (t: Throwable) {
+            terminalStartup.cancel()
+            showTerminalStartupFailure(t)
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startTerminalWidget(request: TerminalStartup.Request<ShellTerminalWidget>, connector: TtyConnector) {
         var newWidget: ShellTerminalWidget? = null
         try {
-            val workingDir = resolveWorkingDir(currentPaneConfig.cwd)
-            val runner = LocalTerminalDirectRunner(project)
             val widget = object : ShellTerminalWidget(project, JBTerminalSystemSettingsProvider(), this) {
                 override fun createTerminalPanel(
                     settingsProvider: SettingsProvider,
@@ -359,11 +398,6 @@ class QuadrantPaneComponent(
                 }
             }
             newWidget = widget
-            val options = ShellStartupOptions.Builder()
-                .workingDirectory(workingDir)
-                .initialTermSize(TermSize(80, 24))
-                .build()
-            val connector = createTerminalConnector(runner, options)
             widget.start(connector)
 
             widget.terminalPanel.addMouseListener(object : MouseAdapter() {
@@ -373,12 +407,12 @@ class QuadrantPaneComponent(
             })
 
             terminalWidget = widget
-            activeWorkingDir = workingDir
+            activeWorkingDir = request.workingDir
             terminalHost.add(widget.component, BorderLayout.CENTER)
             terminalHost.revalidate()
             terminalHost.repaint()
 
-            if (allowAutoStart && currentPaneConfig.autoStart) {
+            if (request.allowAutoStart && currentPaneConfig.autoStart) {
                 if (TrustGate.isPaneTrusted(project, currentConfig, paneId)) {
                     launchSelectedAgent()
                 } else {
@@ -387,25 +421,45 @@ class QuadrantPaneComponent(
                     markAttention("Auto-start blocked — click Review & Trust to run")
                 }
             }
+            request.onReady.forEach { it(widget) }
         } catch (t: Throwable) {
-            logger.warn("Could not start embedded terminal for Q$paneId", t)
             terminalWidget = null
-            newWidget?.let { Disposer.dispose(it) }
-            terminalHost.removeAll()
-            val fallback = JLabel(
-                "Terminal unavailable in Q$paneId (${t.message ?: "check shell configuration"})",
-                SwingConstants.CENTER
-            ).apply {
-                foreground = JetBrainsUiTokens.mutedForeground
-                border = JBUI.Borders.empty(16)
+            if (newWidget?.ttyConnector !== connector) {
+                ApplicationManager.getApplication().executeOnPooledThread { closeUnusedConnector(connector) }
             }
-            terminalHost.add(fallback, BorderLayout.CENTER)
-            terminalHost.revalidate()
+            newWidget?.let { Disposer.dispose(it) }
+            showTerminalStartupFailure(t)
         }
     }
 
-    private fun <T : Process> createTerminalConnector(runner: AbstractTerminalRunner<T>, options: ShellStartupOptions) =
-        runner.createTtyConnector(runner.createProcess(runner.configureStartupOptions(options)))
+    private fun showTerminalStartupFailure(t: Throwable) {
+        logger.warn("Could not start embedded terminal for Q$paneId", t)
+        terminalHost.removeAll()
+        val fallback = JLabel(
+            "Terminal unavailable in Q$paneId (${t.message ?: "check shell configuration"})",
+            SwingConstants.CENTER
+        ).apply {
+            foreground = JetBrainsUiTokens.mutedForeground
+            border = JBUI.Borders.empty(16)
+        }
+        terminalHost.add(fallback, BorderLayout.CENTER)
+        terminalHost.revalidate()
+        terminalHost.repaint()
+    }
+
+    private fun closeUnusedConnector(connector: TtyConnector) {
+        runCatching { connector.close() }.onFailure { logger.warn("Could not close unused terminal for Q$paneId", it) }
+    }
+
+    private fun <T : Process> createTerminalConnector(runner: AbstractTerminalRunner<T>, options: ShellStartupOptions): TtyConnector {
+        val process = runner.createProcess(runner.configureStartupOptions(options))
+        return try {
+            runner.createTtyConnector(process)
+        } catch (t: Throwable) {
+            runCatching { process.destroy() }.onFailure(t::addSuppressed)
+            throw t
+        }
+    }
 
     private fun resetSessionAttention() {
         autoStartBlocked = false
@@ -579,16 +633,16 @@ class QuadrantPaneComponent(
     fun sendCommandOrPrompt(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        ensureTerminalSpawned()
-        try {
-            val widget = terminalWidget ?: return
-            if (runCatching { isShellBusy(widget) }.getOrDefault(false)) {
-                widget.ttyConnector?.write("$trimmed\n")
-            } else {
-                sendToShell(widget, trimmed)
+        withTerminal { widget ->
+            try {
+                if (runCatching { isShellBusy(widget) }.getOrDefault(false)) {
+                    widget.ttyConnector?.write("$trimmed\n")
+                } else {
+                    sendToShell(widget, trimmed)
+                }
+            } catch (t: Throwable) {
+                logger.warn("Failed to send command to Q$paneId", t)
             }
-        } catch (t: Throwable) {
-            logger.warn("Failed to send command to Q$paneId", t)
         }
     }
 
@@ -600,15 +654,15 @@ class QuadrantPaneComponent(
         if (disposed.get() || project.isDisposed || config !== currentConfig) return
         val cmd = config.providerFor(paneId).commandLine()
         if (cmd.isBlank()) return
-        ensureTerminalSpawned(allowAutoStart = false)
-        val widget = terminalWidget ?: return
-        if (config !== currentConfig) return
-        try {
-            sendToShell(widget, cmd)
-            autoStartBlocked = false
-            clearAttention()
-        } catch (t: Throwable) {
-            logger.warn("Failed to launch the selected agent in Q$paneId", t)
+        withTerminal(allowAutoStart = false) { widget ->
+            if (config !== currentConfig) return@withTerminal
+            try {
+                sendToShell(widget, cmd)
+                autoStartBlocked = false
+                clearAttention()
+            } catch (t: Throwable) {
+                logger.warn("Failed to launch the selected agent in Q$paneId", t)
+            }
         }
     }
 
@@ -767,7 +821,11 @@ class QuadrantPaneComponent(
             terminalWidget?.terminalPanel?.fontChanged()
         }
 
-        if (shouldBeSpawned && terminalWidget == null) {
+        val pending = terminalStartup.pending
+        if (pending != null && pending.workingDir != newWorkingDir) {
+            spawnTerminal(pending.allowAutoStart)?.onReady?.addAll(pending.onReady)
+            refreshGitBranchAsync()
+        } else if (shouldBeSpawned && terminalWidget == null && pending == null) {
             spawnTerminal()
             refreshGitBranchAsync()
         }
@@ -845,9 +903,10 @@ class QuadrantPaneComponent(
         (autoStartBlocked || piStatus?.isFresh() != false)
 
     fun focusTerminal() {
-        ensureTerminalSpawned()
         onFocusRequested(paneId)
-        terminalWidget?.requestFocusInWindow()
+        withTerminal { widget ->
+            if (isFocusedPane && isShowing) widget.requestFocusInWindow()
+        }
     }
 
     fun refreshTheme() {
@@ -956,6 +1015,7 @@ class QuadrantPaneComponent(
 
     override fun dispose() {
         disposed.set(true)
+        terminalStartup.cancel()
         edtBufferTimer.stop()
         bgPoller.shutdownNow()
         terminalWidget?.let { Disposer.dispose(it) }
