@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+- Expanded IntelliJ IDEA and PyCharm compatibility to 2023.3–2026.3 (`233`–`263.*`). CI verifies both products at 2023.3 and 2026.3.2.
+- Targeted Java 17 for 2023.3 and 2024.1 while retaining JDK 21 for the build. Updated embedded terminal startup and live font changes to avoid APIs removed in 2026.x.
+
 ## 0.4.2
 - **Terminal focus & shortcuts**: restored terminal focus after quadrant zoom/restore (#6), kept quadrant shortcuts active inside terminal panes, and supported clean-worktree diff glance (#5).
 - **2024.3 PTY startup & lifecycle**: replaced `LocalTerminalDirectRunner.createProcess(String)` with `configureStartupOptions` + `createProcess(ShellStartupOptions)` for IntelliJ 2024.3 compatibility; initialized `panes` before starting sessions; unified manual launch and terminal spawn to prevent double dispatch; reset blocked/scanner state on session and config transitions.

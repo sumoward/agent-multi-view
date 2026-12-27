@@ -25,14 +25,14 @@ A cloned repo can carry `.idea/agent-multi-view.json`. **Auto-start and overridd
 Edit `.idea/agent-multi-view.json` (schema alongside it; partial edits and atomic saves hot-reload live): `layout.activeCount`/`mode`/`twoPaneSplit`/ratios, `window.mode`/`anchor`/`zoomedPane`, `font.globalSize`/`minSize`/`maxSize`, `panes[i].provider/label/cwd/fontDelta/autoStart/statusFile`, `defaults.provider`/`providers`, `attention.enabled`/`bellTriggersAttention`/`approvePatterns` (max 20, safe patterns only), `worktree.branchPrefix`/`siblingDirPattern`.
 
 ## Build & Test
-Requires JetBrains IDE **2024.3–2025.3** (builds `243`–`253.*`) and **Java 21** to build from source.
+Supports IntelliJ IDEA and PyCharm **2023.3–2026.3** (builds `233`–`263.*`). Building from source requires **JDK 21** and produces Java 17-compatible bytecode.
 ```bash
 ./gradlew test buildPlugin
 ./gradlew verifyPlugin   # before Marketplace submission
 ```
 
 ## Known limits
-No session restore after IDE restart, no cross-project view yet; compatibility is capped at 2025.3 (`253.*`) because the classic embedded-terminal APIs are deprecated upstream (verifier-checked against 2024.3 and 2025.3 in CI) and 2026.x requires an embeddable reworked Terminal API.
+No session restore after IDE restart or cross-project view yet. CI checks IntelliJ IDEA and PyCharm 2023.3 and 2026.3.2 with Plugin Verifier. Compatibility is capped at the verified 2026.3 release line because quadrants still depend on deprecated classic embedded-terminal APIs.
 
 ## Licence
 MIT — see [LICENSE](LICENSE).

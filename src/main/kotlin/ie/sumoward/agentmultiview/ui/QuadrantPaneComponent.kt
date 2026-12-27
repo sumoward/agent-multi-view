@@ -19,6 +19,9 @@ import com.intellij.testFramework.LightVirtualFile
 import com.intellij.ui.JBColor
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
+import com.jediterm.core.util.TermSize
+import com.jediterm.terminal.TextStyle
+import com.jediterm.terminal.TtyConnector
 import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalTextBuffer
 import com.jediterm.terminal.ui.settings.SettingsProvider
@@ -33,6 +36,8 @@ import ie.sumoward.agentmultiview.config.ProviderSpec
 import ie.sumoward.agentmultiview.config.TrustGate
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
 import ie.sumoward.agentmultiview.util.TerminalPromptScanner
+import org.jetbrains.plugins.terminal.AbstractTerminalRunner
+import org.jetbrains.plugins.terminal.JBTerminalSystemSettingsProvider
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
 import org.jetbrains.plugins.terminal.ShellStartupOptions
 import org.jetbrains.plugins.terminal.ShellTerminalWidget
@@ -40,6 +45,7 @@ import java.awt.BorderLayout
 import java.awt.Cursor
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -104,13 +110,11 @@ class QuadrantPaneComponent(
     private val logger = Logger.getInstance(QuadrantPaneComponent::class.java)
     private val disposed = AtomicBoolean(false)
 
-    private val fontSettings = QuadrantFontSettingsProvider(
-        initialSize = initialConfig.effectiveFontSize(paneId),
-        initialFamily = initialConfig.font.family
-    )
+    private var terminalFont = QuadrantTerminalFont(initialConfig.effectiveFontSize(paneId), initialConfig.font.family)
 
     @Volatile
     private var terminalWidget: ShellTerminalWidget? = null
+    private val terminalStartup = TerminalStartup<ShellTerminalWidget>()
     private val terminalHost = JPanel(BorderLayout())
 
     private val headerPanel = JPanel(BorderLayout(JBUI.scale(6), 0))
@@ -152,7 +156,6 @@ class QuadrantPaneComponent(
     @Volatile
     private var currentPaneConfig: PaneConfig = initialConfig.panes.first { it.id == paneId }
     private var currentProviderSpec: ProviderSpec = initialConfig.providerFor(paneId)
-    private var currentFontSize: Int = initialConfig.effectiveFontSize(paneId)
     private var activeWorkingDir: String = ""
 
     private val edtBufferTimer = Timer(800) { scanTerminalBufferOnEdt() }
@@ -287,9 +290,15 @@ class QuadrantPaneComponent(
         return bottomStack
     }
 
-    private fun ensureTerminalSpawned(allowAutoStart: Boolean = true) {
-        if (terminalWidget == null && !disposed.get() && !project.isDisposed) {
-            spawnTerminal(allowAutoStart)
+    private fun withTerminal(allowAutoStart: Boolean = true, action: (ShellTerminalWidget) -> Unit) {
+        if (disposed.get() || project.isDisposed) return
+        val widget = terminalWidget
+        if (widget != null) {
+            action(widget)
+        } else {
+            val pending = terminalStartup.pending ?: spawnTerminal(allowAutoStart)
+            if (!allowAutoStart) pending?.allowAutoStart = false
+            pending?.onReady?.add(action)
         }
     }
 
@@ -306,23 +315,50 @@ class QuadrantPaneComponent(
         }
     }
 
-    // Classic embedded terminal: ShellTerminalWidget/JBTerminalWidget are
-    // internal/deprecated in newer platform versions and reference APIs
-    // removed in 2026.2+, so plugin.xml range is capped at 253.* (2025.3)
-    // until quadrants move to the reworked Terminal API (2025.3+ TerminalView,
-    // which currently only lives in the Terminal tool window, not embeddable).
+    // The reworked Terminal API is only available in the Terminal tool window.
     @Suppress("DEPRECATION")
-    private fun spawnTerminal(allowAutoStart: Boolean = true) {
+    private fun spawnTerminal(allowAutoStart: Boolean = true): TerminalStartup.Request<ShellTerminalWidget>? {
         terminalHost.removeAll()
         terminalWidget?.let { Disposer.dispose(it) }
         terminalWidget = null
+        terminalStartup.cancel()
         resetSessionAttention()
 
+        return try {
+            val workingDir = resolveWorkingDir(currentPaneConfig.cwd)
+            val options = ShellStartupOptions.Builder()
+                .workingDirectory(workingDir)
+                .initialTermSize(TermSize(80, 24))
+                .build()
+            val request = terminalStartup.begin(workingDir, allowAutoStart)
+            val app = ApplicationManager.getApplication()
+            app.executeOnPooledThread {
+                if (disposed.get() || project.isDisposed) return@executeOnPooledThread
+                val result = runCatching { createTerminalConnector(LocalTerminalDirectRunner(project), options) }
+                app.invokeLater {
+                    if (disposed.get() || project.isDisposed || !terminalStartup.finish(request)) {
+                        result.getOrNull()?.let { connector -> app.executeOnPooledThread { closeUnusedConnector(connector) } }
+                    } else {
+                        result.fold(
+                            onSuccess = { startTerminalWidget(request, it) },
+                            onFailure = ::showTerminalStartupFailure
+                        )
+                    }
+                }
+            }
+            request
+        } catch (t: Throwable) {
+            terminalStartup.cancel()
+            showTerminalStartupFailure(t)
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun startTerminalWidget(request: TerminalStartup.Request<ShellTerminalWidget>, connector: TtyConnector) {
         var newWidget: ShellTerminalWidget? = null
         try {
-            val workingDir = resolveWorkingDir(currentPaneConfig.cwd)
-            val runner = LocalTerminalDirectRunner(project)
-            val widget = object : ShellTerminalWidget(project, fontSettings, this) {
+            val widget = object : ShellTerminalWidget(project, JBTerminalSystemSettingsProvider(), this) {
                 override fun createTerminalPanel(
                     settingsProvider: SettingsProvider,
                     styleState: StyleState,
@@ -333,6 +369,11 @@ class QuadrantPaneComponent(
                         textBuffer,
                         styleState
                     ) {
+                        override fun createFont(): Font = terminalFont.deriveFrom(super.createFont())
+
+                        override fun getFontToDisplay(chars: CharArray, start: Int, end: Int, style: TextStyle): Font =
+                            terminalFont.deriveForGlyphs(super.getFontToDisplay(chars, start, end, style), chars, start, end)
+
                         override fun getActions() = terminalShortcutActions(project) + super.getActions()
 
                         override fun beep() {
@@ -357,8 +398,6 @@ class QuadrantPaneComponent(
                 }
             }
             newWidget = widget
-            val options = ShellStartupOptions.Builder().workingDirectory(workingDir).build()
-            val connector = runner.createTtyConnector(runner.createProcess(runner.configureStartupOptions(options)))
             widget.start(connector)
 
             widget.terminalPanel.addMouseListener(object : MouseAdapter() {
@@ -368,12 +407,12 @@ class QuadrantPaneComponent(
             })
 
             terminalWidget = widget
-            activeWorkingDir = workingDir
+            activeWorkingDir = request.workingDir
             terminalHost.add(widget.component, BorderLayout.CENTER)
             terminalHost.revalidate()
             terminalHost.repaint()
 
-            if (allowAutoStart && currentPaneConfig.autoStart) {
+            if (request.allowAutoStart && currentPaneConfig.autoStart) {
                 if (TrustGate.isPaneTrusted(project, currentConfig, paneId)) {
                     launchSelectedAgent()
                 } else {
@@ -382,20 +421,43 @@ class QuadrantPaneComponent(
                     markAttention("Auto-start blocked — click Review & Trust to run")
                 }
             }
+            request.onReady.forEach { it(widget) }
         } catch (t: Throwable) {
-            logger.warn("Could not start embedded terminal for Q$paneId", t)
             terminalWidget = null
-            newWidget?.let { Disposer.dispose(it) }
-            terminalHost.removeAll()
-            val fallback = JLabel(
-                "Terminal unavailable in Q$paneId (${t.message ?: "check shell configuration"})",
-                SwingConstants.CENTER
-            ).apply {
-                foreground = JetBrainsUiTokens.mutedForeground
-                border = JBUI.Borders.empty(16)
+            if (newWidget?.ttyConnector !== connector) {
+                ApplicationManager.getApplication().executeOnPooledThread { closeUnusedConnector(connector) }
             }
-            terminalHost.add(fallback, BorderLayout.CENTER)
-            terminalHost.revalidate()
+            newWidget?.let { Disposer.dispose(it) }
+            showTerminalStartupFailure(t)
+        }
+    }
+
+    private fun showTerminalStartupFailure(t: Throwable) {
+        logger.warn("Could not start embedded terminal for Q$paneId", t)
+        terminalHost.removeAll()
+        val fallback = JLabel(
+            "Terminal unavailable in Q$paneId (${t.message ?: "check shell configuration"})",
+            SwingConstants.CENTER
+        ).apply {
+            foreground = JetBrainsUiTokens.mutedForeground
+            border = JBUI.Borders.empty(16)
+        }
+        terminalHost.add(fallback, BorderLayout.CENTER)
+        terminalHost.revalidate()
+        terminalHost.repaint()
+    }
+
+    private fun closeUnusedConnector(connector: TtyConnector) {
+        runCatching { connector.close() }.onFailure { logger.warn("Could not close unused terminal for Q$paneId", it) }
+    }
+
+    private fun <T : Process> createTerminalConnector(runner: AbstractTerminalRunner<T>, options: ShellStartupOptions): TtyConnector {
+        val process = runner.createProcess(runner.configureStartupOptions(options))
+        return try {
+            runner.createTtyConnector(process)
+        } catch (t: Throwable) {
+            runCatching { process.destroy() }.onFailure(t::addSuppressed)
+            throw t
         }
     }
 
@@ -571,16 +633,16 @@ class QuadrantPaneComponent(
     fun sendCommandOrPrompt(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
-        ensureTerminalSpawned()
-        try {
-            val widget = terminalWidget ?: return
-            if (runCatching { isShellBusy(widget) }.getOrDefault(false)) {
-                widget.ttyConnector?.write("$trimmed\n")
-            } else {
-                sendToShell(widget, trimmed)
+        withTerminal { widget ->
+            try {
+                if (runCatching { isShellBusy(widget) }.getOrDefault(false)) {
+                    widget.ttyConnector?.write("$trimmed\n")
+                } else {
+                    sendToShell(widget, trimmed)
+                }
+            } catch (t: Throwable) {
+                logger.warn("Failed to send command to Q$paneId", t)
             }
-        } catch (t: Throwable) {
-            logger.warn("Failed to send command to Q$paneId", t)
         }
     }
 
@@ -592,15 +654,15 @@ class QuadrantPaneComponent(
         if (disposed.get() || project.isDisposed || config !== currentConfig) return
         val cmd = config.providerFor(paneId).commandLine()
         if (cmd.isBlank()) return
-        ensureTerminalSpawned(allowAutoStart = false)
-        val widget = terminalWidget ?: return
-        if (config !== currentConfig) return
-        try {
-            sendToShell(widget, cmd)
-            autoStartBlocked = false
-            clearAttention()
-        } catch (t: Throwable) {
-            logger.warn("Failed to launch the selected agent in Q$paneId", t)
+        withTerminal(allowAutoStart = false) { widget ->
+            if (config !== currentConfig || !TrustGate.isPaneTrusted(project, config, paneId)) return@withTerminal
+            try {
+                sendToShell(widget, cmd)
+                autoStartBlocked = false
+                clearAttention()
+            } catch (t: Throwable) {
+                logger.warn("Failed to launch the selected agent in Q$paneId", t)
+            }
         }
     }
 
@@ -753,19 +815,19 @@ class QuadrantPaneComponent(
         providerBtn.text = "${shortProviderName(pane.provider, provider)} ▾"
         zoomBtn.icon = if (isZoomed) AllIcons.General.ActualZoom else AllIcons.General.FitContent
 
-        if (shouldBeSpawned && terminalWidget == null) {
-            spawnTerminal()
-            refreshGitBranchAsync()
+        val nextFont = QuadrantTerminalFont(effFont, config.font.family)
+        if (nextFont != terminalFont) {
+            terminalFont = nextFont
+            terminalWidget?.terminalPanel?.fontChanged()
         }
 
-        if (effFont != currentFontSize || fontSettings.customFontFamily != config.font.family) {
-            currentFontSize = effFont
-            fontSettings.customFontSize = effFont.toFloat()
-            fontSettings.customFontFamily = config.font.family
-            terminalWidget?.let { widget ->
-                runCatching { widget.setFontSize(JBUI.scaleFontSize(effFont.toFloat()).toFloat()) }
-                widget.terminalPanel.fontChanged()
-            }
+        val pending = terminalStartup.pending
+        if (pending != null && pending.workingDir != newWorkingDir) {
+            spawnTerminal(pending.allowAutoStart)
+            refreshGitBranchAsync()
+        } else if (shouldBeSpawned && terminalWidget == null && pending == null) {
+            spawnTerminal()
+            refreshGitBranchAsync()
         }
 
         if (cwdChanged) {
@@ -801,7 +863,7 @@ class QuadrantPaneComponent(
         val branchPart = gitBranch?.let { "⎇ $it  ·  " } ?: ""
         footerLeftLabel.text = "$branchPart${currentProviderSpec.commandLine()}  ·  ${currentPaneConfig.cwd}"
         val statusPart = piStatus?.footerSuffix()?.takeIf { it.isNotBlank() }?.let { "$it  ·  " } ?: ""
-        footerRightLabel.text = "$statusPart${currentFontSize}pt"
+        footerRightLabel.text = "$statusPart${terminalFont.size}pt"
         providerBtn.toolTipText = "Provider: ${currentProviderSpec.label} — ${currentProviderSpec.commandLine()} (click for menu)"
     }
 
@@ -841,9 +903,10 @@ class QuadrantPaneComponent(
         (autoStartBlocked || piStatus?.isFresh() != false)
 
     fun focusTerminal() {
-        ensureTerminalSpawned()
         onFocusRequested(paneId)
-        terminalWidget?.requestFocusInWindow()
+        withTerminal { widget ->
+            if (isFocusedPane && isShowing) widget.requestFocusInWindow()
+        }
     }
 
     fun refreshTheme() {
@@ -952,6 +1015,7 @@ class QuadrantPaneComponent(
 
     override fun dispose() {
         disposed.set(true)
+        terminalStartup.cancel()
         edtBufferTimer.stop()
         bgPoller.shutdownNow()
         terminalWidget?.let { Disposer.dispose(it) }
