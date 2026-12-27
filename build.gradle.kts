@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     id("java")
     id("org.jetbrains.kotlin.jvm") version "2.1.0"
@@ -5,7 +7,7 @@ plugins {
 }
 
 group = "ie.sumoward"
-version = "0.4.2"
+version = "0.4.3"
 
 repositories {
     mavenCentral()
@@ -14,7 +16,7 @@ repositories {
 
 dependencies {
     intellijPlatform {
-        intellijIdeaCommunity("2024.3")
+        intellijIdeaCommunity("2023.3")
         bundledPlugin("org.jetbrains.plugins.terminal")
     }
     testImplementation(kotlin("test"))
@@ -22,17 +24,30 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.11.3")
 }
 
-kotlin { jvmToolchain(21) }
+kotlin {
+    jvmToolchain(21)
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        freeCompilerArgs.add("-Xjdk-release=17")
+    }
+}
+
+tasks.withType<JavaCompile>().configureEach { options.release.set(17) }
 
 intellijPlatform {
     pluginConfiguration {
         name = "Agent Multi-View"
         version = project.version.toString()
         ideaVersion {
-            sinceBuild = "243"
-            untilBuild = "253.*"
+            sinceBuild = "233"
+            untilBuild = "263.*"
         }
         changeNotes = """
+            <h3>0.4.3</h3>
+            <ul>
+              <li>Expanded IntelliJ IDEA and PyCharm compatibility to 2023.3–2026.3 (233–263.*), with Plugin Verifier coverage at both endpoints.</li>
+              <li>Targeted Java 17 for older IDEs and adapted embedded terminal startup and live font updates for newer IDEs.</li>
+            </ul>
             <h3>0.4.2</h3>
             <ul>
               <li>Marketplace release packaging all verified 0.4.x fixes for IntelliJ 2024.3–2025.3 (<code>243</code>–<code>253.*</code>).</li>
@@ -76,9 +91,12 @@ intellijPlatform {
         token = providers.environmentVariable("PUBLISH_TOKEN")
     }
     pluginVerification {
+        val verifierTarget = providers.gradleProperty("verifierTarget").orNull
+        val endpoints = listOf("IU" to "2023.3", "IU" to "2026.3.2", "PY" to "2023.3", "PY" to "2026.3.2")
+        val targets = endpoints.filter { (product, release) -> verifierTarget == null || verifierTarget == "$product:$release" }
+        require(targets.isNotEmpty()) { "Unknown verifierTarget: $verifierTarget" }
         ides {
-            ide("IC", "2024.3")
-            ide("IU", "2025.3")
+            targets.forEach { (product, release) -> ide(product, release) }
         }
     }
 }

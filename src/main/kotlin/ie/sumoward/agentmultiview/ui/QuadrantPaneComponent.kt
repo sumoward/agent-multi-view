@@ -33,6 +33,7 @@ import ie.sumoward.agentmultiview.config.ProviderSpec
 import ie.sumoward.agentmultiview.config.TrustGate
 import ie.sumoward.agentmultiview.git.GitWorktreeHelper
 import ie.sumoward.agentmultiview.util.TerminalPromptScanner
+import org.jetbrains.plugins.terminal.AbstractTerminalRunner
 import org.jetbrains.plugins.terminal.LocalTerminalDirectRunner
 import org.jetbrains.plugins.terminal.ShellStartupOptions
 import org.jetbrains.plugins.terminal.ShellTerminalWidget
@@ -306,11 +307,7 @@ class QuadrantPaneComponent(
         }
     }
 
-    // Classic embedded terminal: ShellTerminalWidget/JBTerminalWidget are
-    // internal/deprecated in newer platform versions and reference APIs
-    // removed in 2026.2+, so plugin.xml range is capped at 253.* (2025.3)
-    // until quadrants move to the reworked Terminal API (2025.3+ TerminalView,
-    // which currently only lives in the Terminal tool window, not embeddable).
+    // The reworked Terminal API is only available in the Terminal tool window.
     @Suppress("DEPRECATION")
     private fun spawnTerminal(allowAutoStart: Boolean = true) {
         terminalHost.removeAll()
@@ -358,7 +355,7 @@ class QuadrantPaneComponent(
             }
             newWidget = widget
             val options = ShellStartupOptions.Builder().workingDirectory(workingDir).build()
-            val connector = runner.createTtyConnector(runner.createProcess(runner.configureStartupOptions(options)))
+            val connector = createTerminalConnector(runner, options)
             widget.start(connector)
 
             widget.terminalPanel.addMouseListener(object : MouseAdapter() {
@@ -398,6 +395,9 @@ class QuadrantPaneComponent(
             terminalHost.revalidate()
         }
     }
+
+    private fun <T : Process> createTerminalConnector(runner: AbstractTerminalRunner<T>, options: ShellStartupOptions) =
+        runner.createTtyConnector(runner.createProcess(runner.configureStartupOptions(options)))
 
     private fun resetSessionAttention() {
         autoStartBlocked = false
@@ -762,10 +762,7 @@ class QuadrantPaneComponent(
             currentFontSize = effFont
             fontSettings.customFontSize = effFont.toFloat()
             fontSettings.customFontFamily = config.font.family
-            terminalWidget?.let { widget ->
-                runCatching { widget.setFontSize(JBUI.scaleFontSize(effFont.toFloat()).toFloat()) }
-                widget.terminalPanel.fontChanged()
-            }
+            terminalWidget?.terminalPanel?.fontChanged()
         }
 
         if (cwdChanged) {
