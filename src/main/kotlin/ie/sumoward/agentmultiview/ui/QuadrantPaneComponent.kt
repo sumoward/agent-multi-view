@@ -19,6 +19,7 @@ import com.intellij.testFramework.LightVirtualFile
 import com.intellij.ui.JBColor
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.util.ui.JBUI
+import com.jediterm.core.util.TermSize
 import com.jediterm.terminal.model.StyleState
 import com.jediterm.terminal.model.TerminalTextBuffer
 import com.jediterm.terminal.ui.settings.SettingsProvider
@@ -354,7 +355,10 @@ class QuadrantPaneComponent(
                 }
             }
             newWidget = widget
-            val options = ShellStartupOptions.Builder().workingDirectory(workingDir).build()
+            val options = ShellStartupOptions.Builder()
+                .workingDirectory(workingDir)
+                .initialTermSize(TermSize(80, 24))
+                .build()
             val connector = createTerminalConnector(runner, options)
             widget.start(connector)
 
