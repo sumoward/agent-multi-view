@@ -655,7 +655,7 @@ class QuadrantPaneComponent(
         val cmd = config.providerFor(paneId).commandLine()
         if (cmd.isBlank()) return
         withTerminal(allowAutoStart = false) { widget ->
-            if (config !== currentConfig) return@withTerminal
+            if (config !== currentConfig || !TrustGate.isPaneTrusted(project, config, paneId)) return@withTerminal
             try {
                 sendToShell(widget, cmd)
                 autoStartBlocked = false
