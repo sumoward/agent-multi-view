@@ -23,6 +23,7 @@ Write atomically (tmp file + rename) to `.idea/agent-multi-view-status-q{id}.jso
 {"state":"waiting_approval","prompt":"Run tests? [y/N]","updatedAt":"2026-12-24T23:00:00Z","costUsd":0.0,"tokens":1234,"label":"worker-1"}
 ```
 - **States**: `running`, `waiting_approval`, `done`, `failed`. The plugin polls this file off the EDT, prefers it over regex scraping, shows cost/tokens in the quadrant footer, and clears attention on `done`/`failed`.
+- **Quick replies**: `prompt` must match text visible on the last lines of the terminal. If it does not, Approve and Deny send nothing.
 - **Freshness**: `updatedAt` (ISO-8601 UTC timestamp) is required and must be no older than **10 minutes** (and not in the future). Stale or missing-timestamp files are ignored so they neither re-arm approvals nor suppress live terminal prompt detection.
 - **Confinement & size cap**: `statusFile` paths are confined (after symlink resolution via `toRealPath()`) to the project root or `~/.cache/pi-agent/`, and reads are capped at **8 KB** (`8192` bytes).
 - **Bell alerts**: Terminal bell (`\a`) notifications are tracked separately from actionable approval prompts and auto-clear when the pane gains focus or resumes non-whitespace output.
