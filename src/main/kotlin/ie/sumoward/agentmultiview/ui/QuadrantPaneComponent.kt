@@ -474,7 +474,7 @@ class QuadrantPaneComponent(
             (hasPiStatusOverride && !bellOnly)
         ) return
         val widget = terminalWidget ?: return
-        val lines = readRecentTerminalLines(widget, maxLines = 4) ?: return
+        val lines = readRecentTerminalLines(widget, maxLines = PROMPT_SCAN_LINES) ?: return
         if (bellAlert?.shouldClear(lines = lines) == true) clearAttention()
         if (hasPiStatusOverride) return
         val attention: AttentionConfig = currentConfig.attention
@@ -620,7 +620,9 @@ class QuadrantPaneComponent(
 
     private fun sendQuickReply(reply: String) {
         if (!hasActionableAttention() || autoStartBlocked) return
-        val connector = terminalWidget?.ttyConnector ?: return
+        val widget = terminalWidget ?: return
+        val connector = widget.ttyConnector ?: return
+        if (!promptStillOnScreen(widget)) return
         try {
             if (!connector.isConnected) return
             connector.write("$reply\n")
@@ -628,6 +630,34 @@ class QuadrantPaneComponent(
         } catch (t: Throwable) {
             logger.warn("Failed to send quick reply '$reply' to Q$paneId", t)
         }
+    }
+
+    /** Replies only to the prompt in the approval bar; otherwise updates the bar and sends nothing. */
+    private fun promptStillOnScreen(widget: ShellTerminalWidget): Boolean {
+        val lines = readRecentTerminalLines(widget, maxLines = PROMPT_SCAN_LINES).orEmpty()
+        val check = TerminalPromptScanner.checkReply(
+            rawLines = lines,
+            attention = currentConfig.attention,
+            shownPrompt = lastMatchedPrompt,
+            scannedTail = lastScannedTail,
+            fromStatusFile = hasPiStatusOverride
+        )
+        when (check) {
+            TerminalPromptScanner.ReplyCheck.Send -> return true
+            is TerminalPromptScanner.ReplyCheck.PromptChanged -> {
+                lastScannedTail = lines.joinToString("\n")
+                markAttention(check.promptLine)
+                showHeaderBalloon("The prompt changed. Nothing was sent; check it and reply again.", MessageType.WARNING)
+            }
+            TerminalPromptScanner.ReplyCheck.PromptGone -> {
+                if (!hasPiStatusOverride) {
+                    lastScannedTail = null
+                    clearAttention()
+                }
+                showHeaderBalloon("That prompt is not on screen. Nothing was sent; reply in the terminal.", MessageType.WARNING)
+            }
+        }
+        return false
     }
 
     fun sendCommandOrPrompt(text: String) {
@@ -1031,6 +1061,8 @@ class QuadrantPaneComponent(
         data object RestartShell : PaneMenuAction("Restart Quadrant Shell")
     }
 }
+
+private const val PROMPT_SCAN_LINES = 4
 
 internal class RoundedBadgeLabel(text: String) : JLabel(text, SwingConstants.CENTER) {
     var pillBackground: java.awt.Color = JetBrainsUiTokens.badgeInactiveBg

@@ -133,6 +133,32 @@ class SecurityHardeningTest {
     }
 
     @Test
+    fun `quick reply is sent only while the shown prompt is still on screen`() {
+        fun check(lines: List<String>, shown: String, tail: List<String>? = lines, statusFile: Boolean = false) =
+            TerminalPromptScanner.checkReply(lines, AttentionConfig(), shown, tail?.joinToString("\n"), statusFile)
+
+        val send = TerminalPromptScanner.ReplyCheck.Send
+        val gone = TerminalPromptScanner.ReplyCheck.PromptGone
+        fun changed(prompt: String) = TerminalPromptScanner.ReplyCheck.PromptChanged(prompt)
+        val tests = listOf("$ npm test", "Run it? [y/N]")
+        val delete = listOf("$ rm -rf build", "Run it? [y/N]")
+
+        assertEquals(send, check(tests, "Run it? [y/N]"))
+        // A different prompt, or the same wording under a different command, is not what was shown.
+        assertEquals(changed("Delete it? [y/N]"), check(listOf("Delete it? [y/N]"), "Run it? [y/N]", tests))
+        assertEquals(changed("Run it? [y/N]"), check(delete, "Run it? [y/N]", tests))
+        assertEquals(gone, check(listOf("Run it? [y/N]", "Running the full suite", "All passed"), "Run it? [y/N]", tests))
+        assertEquals(gone, check(emptyList(), "Run it? [y/N]", tests))
+
+        // Status-file text must also be on screen, and an older line cannot vouch for a newer prompt.
+        assertEquals(send, check(listOf("Pi:  Run it? [y/N]"), "Run it? [y/N]", null, true))
+        assertEquals(send, check(listOf("Edit main.py now", "1. Yes  2. No"), "Edit main.py now", null, true))
+        assertEquals(changed("Push to main? [y/N]"), check(listOf("Run it? [y/N]", "Push to main? [y/N]"), "Run it? [y/N]", null, true))
+        assertEquals(gone, check(listOf("Working on the next file"), "Run it? [y/N]", null, true))
+        assertEquals(gone, check(listOf("Working on the next file"), "", null, true))
+    }
+
+    @Test
     fun `terminal actions honor the active single-stroke key binding`() {
         val stroke = KeyStroke.getKeyStroke("alt B")
         val shortcut = KeyboardShortcut(stroke, null)
