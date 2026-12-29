@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "ie.sumoward"
-version = "0.4.3"
+version = "0.4.4"
 
 repositories {
     mavenCentral()
@@ -43,6 +43,11 @@ intellijPlatform {
             untilBuild = "263.*"
         }
         changeNotes = """
+            <h3>0.4.4</h3>
+            <ul>
+              <li>Quick replies: Approve and Deny re-read the terminal when clicked and reply only if the prompt in the approval bar is still on screen. If it has changed, the bar shows the new prompt and nothing is sent.</li>
+              <li>Prompts from a status file must also be visible in the terminal.</li>
+            </ul>
             <h3>0.4.3</h3>
             <ul>
               <li>Expanded IntelliJ IDEA and PyCharm compatibility to 2023.3–2026.3 (233–263.*), with Plugin Verifier coverage at both endpoints.</li>

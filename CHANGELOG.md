@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.4
 - **Quick replies**: Approve and Deny now re-read the terminal when clicked and reply only if the prompt in the approval bar is still on screen. If it has changed, the bar shows the new prompt and nothing is sent. Prompts from a status file must also be visible in the terminal.
 
 ## 0.4.3
