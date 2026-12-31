@@ -34,5 +34,11 @@ Supports IntelliJ IDEA and PyCharm **2023.3–2026.3** (builds `233`–`263.*`).
 ## Known limits
 No session restore after IDE restart or cross-project view yet. CI checks IntelliJ IDEA and PyCharm 2023.3 and 2026.3.2 with Plugin Verifier. Compatibility is capped at the verified 2026.3 release line because quadrants still depend on deprecated classic embedded-terminal APIs.
 
+## Support
+
+If this plugin is useful to you, you can support its development via
+[GitHub Sponsors](https://github.com/sponsors/sumoward) or
+[Buy Me a Coffee](https://www.buymeacoffee.com/sumoward).
+
 ## Licence
 MIT — see [LICENSE](LICENSE).
